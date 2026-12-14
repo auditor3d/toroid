@@ -1,9 +1,9 @@
 # Maintainer: Jon Graeter
-# Prepared packaging — not published to the AUR yet. Source is the
-# GitHub release tarball for tag v$pkgver; sha256sums finalized from
-# that tarball with updpkgsums and test-built from it.
+# Source is the GitHub release tarball for tag v$pkgver;
+# sha256sums finalized from that tarball with updpkgsums and
+# test-built from it.
 pkgname=toroid
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Radio programming bench for the Baofeng UV-5R, in Rust (CHIRP driver port)"
 arch=('x86_64' 'aarch64')

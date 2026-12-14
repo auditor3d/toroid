@@ -46,7 +46,7 @@ fn main() -> ExitCode {
 }
 
 const HELP: &str = "\
-toroid 0.1.0 — radio programming bench (Baofeng UV-5R)
+toroid 0.1.1 — radio programming bench (Baofeng UV-5R)
 
 Usage:
   toroid [image.img]                 open the GUI (optionally on an image)

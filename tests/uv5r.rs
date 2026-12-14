@@ -331,6 +331,20 @@ impl Transport for MockRadio {
         self.inbox.drain(..buf.len());
         Ok(())
     }
+
+    fn flush_input(&mut self) {
+        self.inbox.clear();
+    }
+}
+
+#[test]
+fn ident_ignores_stale_bytes_from_previous_session() {
+    // The live-radio failure mode: a leftover byte (0xb0) sitting
+    // in the input buffer must not be mistaken for the ident ACK.
+    let mut radio = MockRadio::new(synthetic_image());
+    radio.inbox = vec![0xb0, 0x50, 0xbb];
+    let ident = uv5r::ident_radio(&drv(), &mut radio).unwrap();
+    assert_eq!(ident, synthetic_image()[0..8].to_vec());
 }
 
 #[test]

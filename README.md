@@ -13,13 +13,14 @@ with no network.
 
 ![toroid v0.1 editing CHIRP's UV-5R test image](screenshots/toroid-v0.1-test-image.png)
 
-> **Status: first release (v0.1.0), not yet verified on real
-> hardware.** The driver is a faithful port of CHIRP's, the clone
-> protocol is proven against a mock radio, and image handling is
-> byte-identical-tested — but no physical UV-5R has been read or
-> written by toroid yet. If you try it: **download first**, keep
-> the backup toroid makes before any upload, and report what
-> happens.
+> **Status: v0.1.1 — download AND upload hardware-verified on a
+> real Baofeng UV-5R (firmware HN5RV011).** The clone protocol,
+> channel editing, and the backup-and-verify upload flow have all
+> been exercised against physical hardware (109 programmed
+> channels), and the cable-access automation (udev `uaccess` rule,
+> no group membership or re-login) is proven live. Still: keep
+> the backup toroid makes before any upload — it is your undo —
+> and download from your own radio first (see Safety model).
 
 ## What v0.1 does
 
@@ -125,17 +126,19 @@ Needs `quickshell` for the GUI; the CLI works without it.
 cargo test
 ```
 
-20 tests: decode cross-checked against CHIRP itself, byte-identical
+24 tests: decode cross-checked against CHIRP itself, byte-identical
 round-trip of CHIRP's UV-5R test image, single-channel edit
 isolation, CSV round-trip, ident parsing (including the 12-byte
 variant and the blacklist), clone download/upload against a mock
 radio — including proof that a firmware-generation mismatch writes
 zero blocks — plus cable-access tests pinning the exact fixed
-privileged command (no interpolation) and the accessibility logic.
+privileged command (no interpolation) and the accessibility logic,
+plus serial tests pinning the actual 9600 baud rate and 8N1 termios
+configuration on a pty (the v0.1.1 baud fix).
 
-Real-hardware read/write has **not** been verified yet (see the
-status note at the top); the mock proves protocol shape, not
-physics. That verification is the v0.1.x milestone.
+Real-hardware read/write is verified as of v0.1.1 (see the
+status note at the top); the mock tests remain as regression
+coverage for protocol shape.
 
 ## Roadmap
 
@@ -144,7 +147,7 @@ physics. That verification is the v0.1.x milestone.
 - More drivers, family by family: UV-82 / BF-F8HP (same file in
   CHIRP), then whatever radio is on the bench next
 - RepeaterBook / stock-config import
-- AUR package (template in `packaging/aur/`, not yet published)
+- AUR package (`yay -S toroid`; packaging in `packaging/aur/`)
 
 ## License
 

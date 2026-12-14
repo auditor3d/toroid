@@ -18,7 +18,7 @@ pub trait Transport {
     fn write_all(&mut self, data: &[u8]) -> Result<()>;
     /// Read exactly `buf.len()` bytes or fail on timeout/EOF.
     fn read_exact(&mut self, buf: &mut [u8]) -> Result<()>;
-    /// Discard any pending input (CHIRP flushes before ident).
+    /// Discard any pending input (stale-byte guard before ident).
     fn flush_input(&mut self) {}
 }
 

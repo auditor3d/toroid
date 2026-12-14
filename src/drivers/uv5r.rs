@@ -581,6 +581,12 @@ fn sleep(d: Duration) {
 /// read ident until 0xDD (8 or 12 bytes; 12-byte idents have 0x01
 /// filler bytes stripped to the canonical 8), then second ACK.
 pub fn do_ident(drv: &Uv5r, pipe: &mut dyn Transport, magic: &[u8], second_ack: bool) -> Result<Vec<u8>> {
+    // Deliberate small deviation from CHIRP (which only flushes on
+    // port open, via pyserial): discard any stale input before each
+    // ident attempt. At this point the radio should be silent, so
+    // pending bytes can only be leftovers from a previous session
+    // or a failed attempt — exactly what poisons the ACK read.
+    pipe.flush_input();
     for byte in magic {
         pipe.write_all(&[*byte])?;
         sleep(drv.byte_delay);
@@ -651,7 +657,9 @@ pub fn ident_radio(drv: &Uv5r, pipe: &mut dyn Transport) -> Result<Vec<u8>> {
                 reason
             ));
         }
-        sleep(drv.retry_delay);
+        // No retry sleep here, matching CHIRP's blacklist loop;
+        // do_ident's input flush keeps attempts from poisoning
+        // each other.
     }
     err(last_error)
 }
