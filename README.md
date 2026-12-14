@@ -16,8 +16,9 @@ with no network.
 
 ![toroid v0.1 editing CHIRP's UV-5R test image](screenshots/toroid-v0.1-test-image.png)
 
-> **Status: v0.2.0 — download AND upload hardware-verified on
-> both radios.** Baofeng UV-5R (firmware HN5RV011, 109 programmed
+> **Status: v0.2.1-dev — F4HWN v4.x support added, awaiting
+> hardware test; v0.2.0 download AND upload hardware-verified
+> on both radios.** Baofeng UV-5R (firmware HN5RV011, 109 programmed
 > channels) since v0.1.1, and Xindalong UV-K5 running egzumer
 > v0.22 custom firmware in v0.2: download, a channel-rename
 > upload, and a 155-channel CHIRP CSV import + upload all
@@ -85,13 +86,29 @@ Select it with `--radio uvk5` or the GUI radio selector.
   firmware (also Retevis RA79 / MaxTalker TK-6), OSFW-bd90ca3,
   UV-K1 7.03.x, and egzumer custom firmware ("EGZUMER ..." hello,
   with its modulation/PTT-ID/step/band encoding differences) can
-  download and upload. Any other firmware (losehu, F4HWN, other
-  custom builds) is **download-only / read-only**, as in CHIRP.
+  download and upload. Any other firmware (losehu, other custom
+  builds) is **download-only / read-only**, as in CHIRP.
   The firmware string from hello is stored in the image's CHIRP
   metadata trailer (`uvk5_firmware`) on download; upload refuses
   if the image has no firmware identity or it doesn't match the
   radio that just answered — an egzumer image will not upload to
   a stock radio, or vice versa.
+- **F4HWN v4.x** (0.2.1-dev, awaiting hardware test): the
+  egzumer-descendant firmware for V1 hardware ("F4HWN v4.3"
+  hello) can download and upload, modeled from its dedicated
+  CHIRP driver v4.3.0 and the v4.3 firmware source. Same
+  addresses, modulation/USB, PTT-ID, steps, and bands as
+  egzumer; different byte 0x0C (3-bit power USER/LOW1-5/MID/
+  HIGH, BCLO and per-channel TX lock moved), a third scan list
+  in the attribute byte, and different settings semantics
+  (preserved byte-for-byte; calibration and F4HWN's settings
+  above 0x1D00 are never written). Toroid's High/Med/Low map
+  to HIGH/MID/LOW5; exact lower power bits survive rewrites.
+  Only v4.x is approved — F4HWN v5+ is UV-K1/UV-K5 V3 firmware
+  with a different memory map and stays download-only, as does
+  pre-v4 F4HWN. Because the maps differ, **egzumer and F4HWN
+  images do not cross-upload** (refused, zero blocks written);
+  migrate by CSV into a fresh download from the F4HWN radio.
 - **Hardware-verified** on a Xindalong UV-K5 running egzumer
   v0.22: download, rename upload, and a 155-channel CSV
   import + upload. Stock/OSFW/UV-K1 variants are implemented as
@@ -173,14 +190,15 @@ Needs `quickshell` for the GUI; the CLI works without it.
 cargo test
 ```
 
-45 tests: decode cross-checked against CHIRP itself for both
+51 tests: decode cross-checked against CHIRP itself for both
 radios, byte-identical round-trip of CHIRP's UV-5R and UV-K5 test
 images, single-channel edit isolation, CSV round-trip, ident/hello
 parsing (UV-5R 12-byte ident and blacklist; UV-K5 firmware variant
 classification and programming-mode refusal), packet framing
 golden bytes from CHIRP's own `_send_command`, clone
 download/upload against mock radios — including proof that
-firmware mismatches and restricted firmware write zero blocks —
+firmware mismatches, egzumer↔F4HWN cross-variant uploads, and
+restricted firmware write zero blocks —
 plus cable-access tests pinning the exact fixed privileged
 command (no interpolation) and the accessibility logic, plus
 serial tests pinning the actual 9600 and 38400 baud rates and 8N1

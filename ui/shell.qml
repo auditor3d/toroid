@@ -180,7 +180,7 @@ ShellRoot {
             offset: "0.000000", tmode: "", rtone: "88.5", ctone: "88.5",
             dtcs: 23, rx_dtcs: 23, polarity: "NN", cross: "Tone->Tone",
             power: "High", mode: "FM", skip: false, bcl: false,
-            pttid: 0, scode: 1, scanlists: 0, frev: false,
+            pttid: 0, scode: 1, scanlists: 0, tx_lock: false, frev: false,
             dtmf_decode: false, scrambler: 0,
             step: root.radio === "uvk5" ? "12.50" : "5.00"
         };
@@ -393,7 +393,7 @@ ShellRoot {
                 rtone: c.rtone, ctone: c.ctone, dtcs: c.dtcs,
                 rx_dtcs: c.rx_dtcs, polarity: c.polarity, cross: c.cross,
                 power: c.power, mode: c.mode, skip: c.skip, bcl: c.bcl,
-                pttid: c.pttid, scode: c.scode, scanlists: c.scanlists,
+                pttid: c.pttid, scode: c.scode, scanlists: c.scanlists, tx_lock: c.tx_lock,
                 frev: c.frev, dtmf_decode: c.dtmf_decode,
                 scrambler: c.scrambler, step: c.step
             });
@@ -644,7 +644,7 @@ ShellRoot {
                                 font.bold: true
                             }
                             Text {
-                                text: "radio bench · v0.2.0"
+                                text: "radio bench · v0.2.1-dev"
                                 color: textMuted
                                 font.family: mono
                                 font.pixelSize: 11
@@ -1169,14 +1169,15 @@ ShellRoot {
                                 Layout.preferredWidth: 44
                                 text: root.hasSkip
                                     ? (skip ? "S" : "·")
-                                    : ["·", "1", "2", "1+2"][scanlists]
+                                    : ["·", "1", "2", "1+2", "3", "1+3", "2+3", "1+2+3"][scanlists]
                                 onClicked: {
                                     root.selected = index;
                                     if (root.hasSkip)
                                         root.setField(index, "skip", !skip);
                                     else
                                         root.setField(index, "scanlists",
-                                            (scanlists + 1) % 4);
+                                            (scanlists + 1) %
+                                            (root.variant.indexOf("F4HWN") >= 0 ? 8 : 4));
                                 }
                             }
                             Item { Layout.fillWidth: true }
@@ -1286,11 +1287,12 @@ ShellRoot {
                             }
                             InspectorCycle {
                                 label: "PTT-ID"
-                                // Egzumer adds value 4 (Apollo Quindar).
+                                // Egzumer/F4HWN adds 4 (Apollo Quindar).
                                 value: ["Off", "BOT", "EOT", "Both", "Apollo"][root.channelAt(root.selected).pttid]
                                 onClicked: root.setField(root.selected, "pttid",
                                     (root.channelAt(root.selected).pttid + 1) %
-                                    (root.variant.indexOf("egzumer") >= 0 ? 5 : 4))
+                                    ((root.variant.indexOf("egzumer") >= 0
+                                      || root.variant.indexOf("F4HWN") >= 0) ? 5 : 4))
                             }
                             InspectorField {
                                 visible: root.radio === "uv5r"
@@ -1305,10 +1307,19 @@ ShellRoot {
                             }
                             InspectorCycle {
                                 visible: root.radio === "uvk5"
+                                    && root.variant.indexOf("F4HWN") >= 0
+                                label: "TX LOCK"
+                                value: root.channelAt(root.selected).tx_lock ? "on" : "off"
+                                onClicked: root.setField(root.selected, "tx_lock",
+                                    !root.channelAt(root.selected).tx_lock)
+                            }
+                            InspectorCycle {
+                                visible: root.radio === "uvk5"
                                 label: "SCAN LISTS"
-                                value: ["None", "1", "2", "1+2"][root.channelAt(root.selected).scanlists]
+                                value: ["None", "1", "2", "1+2", "3", "1+3", "2+3", "1+2+3"][root.channelAt(root.selected).scanlists]
                                 onClicked: root.setField(root.selected, "scanlists",
-                                    (root.channelAt(root.selected).scanlists + 1) % 4)
+                                    (root.channelAt(root.selected).scanlists + 1) %
+                                    (root.variant.indexOf("F4HWN") >= 0 ? 8 : 4))
                             }
                             InspectorCycle {
                                 visible: root.radio === "uvk5"

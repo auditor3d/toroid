@@ -1,11 +1,12 @@
 //! Xindalong UV-K5 / Quansheng UV-K5 family driver — a Rust port of
 //! CHIRP's `chirp/drivers/uvk5.py` plus its egzumer extension
-//! (`uvk5_egzumer.py`, in official CHIRP), GPL-3.0-or-later.
-//! Original CHIRP driver: Copyright 2023 Jacek Lipkowski
-//! <sq5bpf@lipkowski.org> (UV-K5), Copyright 2025 Thibaut Berg
-//! (UV-K1), egzumer adaptation by EGZUMER and JOC2, based on
-//! template.py Copyright 2012 Dan Smith <dsmith@danplanet.com>.
-//! See NOTICE.
+//! (`uvk5_egzumer.py`, in official CHIRP) and the F4HWN project's
+//! dedicated CHIRP driver (`uvk5_egzumer_f4hwn_ver_4_3_0.py`),
+//! GPL-3.0-or-later. Original CHIRP driver: Copyright 2023 Jacek
+//! Lipkowski <sq5bpf@lipkowski.org> (UV-K5), Copyright 2025
+//! Thibaut Berg (UV-K1), egzumer adaptation by EGZUMER and JOC2,
+//! F4HWN re-adaptation by JOC2, based on template.py Copyright
+//! 2012 Dan Smith <dsmith@danplanet.com>. See NOTICE.
 //!
 //! Jon's radio is a Xindalong UV-K5, a clone of the Quansheng UV-K5.
 //! CHIRP has no Xindalong entry; its uvk5.py covers the Quansheng
@@ -22,9 +23,19 @@
 //!   - Egzumer custom firmware (UVK5RadioEgzumer, hello string
 //!     "EGZUMER ..."): full read/write, with egzumer's channel
 //!     encoding differences (below). Jon's Xindalong runs this.
-//!   - Anything else (UVK5RestrictedRadio — losehu, F4HWN, other
-//!     custom firmware): download-only. CHIRP reads the image but
-//!     refuses memory edits and upload; toroid does the same.
+//!   - F4HWN v4.x custom firmware (hello string "F4HWN v4...."):
+//!     full read/write. F4HWN is an egzumer descendant for the
+//!     same V1 (DP32G030) hardware; its dedicated CHIRP driver
+//!     (v4.3.0, for firmware v4.3) and the v4.3 firmware source
+//!     were compared against egzumer's map — see the F4HWN notes
+//!     below. Only v4.x is approved: F4HWN v5+ targets the
+//!     UV-K1 / UV-K5 V3 (PY32F071) with a different memory map,
+//!     and pre-v4 F4HWN encodings were not verified, so both stay
+//!     restricted. Added in 0.2.1-dev, awaiting hardware test.
+//!   - Anything else (UVK5RestrictedRadio — losehu, F4HWN v5+,
+//!     other custom firmware): download-only. CHIRP reads the
+//!     image but refuses memory edits and upload; toroid does
+//!     the same.
 //!
 //! Variant detection is by the firmware string in the hello reply,
 //! exactly CHIRP's k5_approve_firmware checks. The string is stored
@@ -78,6 +89,52 @@
 //!     written. Compander (attribute bits) is likewise preserved
 //!     unmodeled, as on stock.
 //!
+//! F4HWN v4.x keeps the same addresses again (verified against
+//! its CHIRP driver v4.3.0 MEM_FORMAT and the v4.3 firmware
+//! source: settings.c / radio.c / frequencies.c). Identical to
+//! egzumer: channel struct layout, 10-char names at 0x0F50,
+//! modulation byte (0 FM, 1 AM, 2 USB; BYP/RAW values 3/4 exist
+//! only in ENABLE_BYP_RAW_DEMODULATORS builds, off in the
+//! Bandscope edition, and are not modeled — as in CHIRP),
+//! 3-bit PTT-ID with Apollo Quindar, the same 24-entry tuning
+//! step table, the same band tables keyed off the same
+//! ENABLE_WIDE_RX build-option bit at 0x1FF1, DTMF contacts at
+//! 0x1C00, calibration at 0x1E00, PROG_SIZE 0x1D00 (the F4HWN
+//! CHIRP driver also writes only 0x0000..PROG_SIZE with its
+//! default upload_calibration=False). Different from egzumer:
+//!   - byte 0x0C is unk:1, tx_lock:1, bclo:1, txpower:3,
+//!     bandwidth:1, freq_reverse:1 — power gains USER/LOW1-5/
+//!     MID/HIGH (0-7), BCLO moves from bit 4 to bit 5, and
+//!     bit 6 is a per-channel TX lock. Toroid's three power
+//!     levels map High=7, Med=6 (MID 2W), Low=5 (LOW5 1W) when
+//!     a channel is written fresh or its power actually changes;
+//!     rewriting a live channel at the same coarse level
+//!     preserves its exact 3 power bits, so USER/LOW1-4 channels
+//!     round-trip byte-identical.
+//!   - attribute byte is scanlistx:3, compander:2, band:3 —
+//!     a third scan list (bitmask 1/2/4), compander shifts to
+//!     bits 4-3, and there is no is_free bit (empty is freq
+//!     0/0xFFFFFFFF only, as in the F4HWN CHIRP driver).
+//!   - settings semantics differ inside the same region (third
+//!     scan list at 0x0F18, extended flock list at 0x0F40,
+//!     key-lock packing at 0x0E74, F4HWN's own settings at
+//!     0x1FF2.. above PROG_SIZE, spectrum state at 0x1FF3);
+//!     toroid models no settings on any variant, so they are
+//!     preserved byte-for-byte, and nothing at/above 0x1D00 —
+//!     calibration, build options, F4HWN settings — is ever
+//!     written. The scrambler byte keeps its egzumer position;
+//!     F4HWN firmware ignores it (scramble is disabled there),
+//!     and toroid preserves/models it as on egzumer.
+//!
+//! Cross-variant policy: because the egzumer and F4HWN maps
+//! differ in modeled bits (power/BCLO/TX-lock, attribute byte)
+//! and in unmodeled settings semantics, an egzumer image must
+//! NOT upload to an F4HWN radio or vice versa. The exact
+//! firmware-string identity gate already refuses every
+//! cross-variant (and cross-version) upload with zero blocks
+//! written; that stays. Migration is by CSV: download from the
+//! F4HWN radio, import the CSV into that image, upload it back.
+//!
 //! Clone protocol (38400 8N1): packets are
 //!   AB CD <len> 00 | xor(data + crc16-xmodem-le) | DC BA
 //! with a 16-byte repeating XOR table. Hello (0x1405...) returns
@@ -112,7 +169,8 @@ pub const DTCS_CODES: &[u16] = &[
 /// Tuning steps (kHz x100), CHIRP _steps.
 pub const STEPS_X100: &[u32] = &[250, 500, 625, 1000, 1250, 2500];
 
-/// Egzumer tuning steps (kHz x100), its CHIRP driver's _steps:
+/// Egzumer/F4HWN tuning steps (kHz x100), their CHIRP drivers'
+/// _steps/STEPS (identical lists):
 /// 2.5, 5, 6.25, 10, 12.5, 25, 8.33, 0.01, 0.05, 0.1, 0.25, 0.5,
 /// 1, 1.25, 9, 15, 20, 30, 50, 100, 125, 200, 250, 500 kHz.
 /// The first six match stock, so CSV steps 5.00/25.00 encode the
@@ -149,7 +207,7 @@ pub fn find_band(hz: u64) -> Option<u8> {
         .map(|i| i as u8)
 }
 
-/// Egzumer band tables (its CHIRP driver's BANDS_WIDE /
+/// Egzumer/F4HWN band tables (their CHIRP drivers' BANDS_WIDE /
 /// BANDS_STANDARD, MHz ranges as Hz). Which one applies is the
 /// firmware's ENABLE_WIDE_RX build option, recorded by the
 /// firmware itself at EEPROM 0x1FF1 bit 1.
@@ -172,7 +230,7 @@ const BANDS_EGZUMER_STANDARD: &[(u64, u64)] = &[
     (470_000_000, 600_000_000),
 ];
 
-/// Egzumer _find_band: first table entry containing the
+/// Egzumer/F4HWN _find_band: first table entry containing the
 /// frequency (so exactly 108.000 MHz is band 0 on wide builds,
 /// as in CHIRP's dict-order scan).
 pub fn find_band_egzumer(hz: u64, wide_rx: bool) -> Option<u8> {
@@ -187,10 +245,12 @@ pub fn find_band_egzumer(hz: u64, wide_rx: bool) -> Option<u8> {
         .map(|i| i as u8)
 }
 
-/// ENABLE_WIDE_RX build-option bit in an egzumer image
-/// (BUILD_OPTIONS at 0x1FF0; second byte, bit 1). CHIRP defaults
-/// to wide when it has no image; toroid images are full EEPROM
-/// dumps, so a short image simply reads as not-wide.
+/// ENABLE_WIDE_RX build-option bit in an egzumer/F4HWN image
+/// (BUILD_OPTIONS at 0x1FF0; second byte, bit 1 — the F4HWN
+/// firmware writes it in the same place, settings.c
+/// SETTINGS_WriteBuildOptions). CHIRP defaults to wide when it
+/// has no image; toroid images are full EEPROM dumps, so a
+/// short image simply reads as not-wide.
 fn egzumer_wide_rx(image: &[u8]) -> bool {
     image.get(0x1FF1).map(|b| b & 0x02 != 0).unwrap_or(false)
 }
@@ -208,6 +268,10 @@ pub enum Variant {
     /// UVK5RadioEgzumer: egzumer custom firmware, full read/write
     /// with egzumer channel encoding.
     Egzumer,
+    /// F4HWN v4.x custom firmware (egzumer descendant, V1
+    /// hardware): full read/write with F4HWN channel encoding.
+    /// Its CHIRP driver reuses the UVK5RadioEgzumer class name.
+    F4hwn,
     /// UVK5RestrictedRadio: unsupported (custom) firmware,
     /// download-only.
     Restricted,
@@ -220,6 +284,7 @@ impl Variant {
             Variant::Osfw => "OSFW custom firmware",
             Variant::UvK1 => "UV-K1 firmware",
             Variant::Egzumer => "egzumer custom firmware",
+            Variant::F4hwn => "F4HWN custom firmware",
             Variant::Restricted => "unsupported firmware (download-only)",
         }
     }
@@ -229,7 +294,9 @@ impl Variant {
             Variant::Stock => "UVK5Radio",
             Variant::Osfw => "OSFWUVK5Radio",
             Variant::UvK1 => "UVK1Radio",
-            Variant::Egzumer => "UVK5RadioEgzumer",
+            // The F4HWN CHIRP driver class is also named
+            // UVK5RadioEgzumer; the variant tag distinguishes.
+            Variant::Egzumer | Variant::F4hwn => "UVK5RadioEgzumer",
             Variant::Restricted => "UVK5RestrictedRadio",
         }
     }
@@ -237,19 +304,38 @@ impl Variant {
         match self {
             Variant::Osfw => "OSFW",
             Variant::Egzumer => "egzumer",
+            Variant::F4hwn => "f4hwn",
             Variant::Restricted => "unsupported",
             _ => "",
         }
     }
 }
 
-/// CHIRP's k5_approve_firmware checks, class by class. Order
-/// matters only for strings that could match two classes; none do.
+impl Variant {
+    /// Egzumer-family encoding (modulation byte, 3-bit PTT-ID,
+    /// 24-entry steps, egzumer band tables): egzumer itself and
+    /// its F4HWN descendant.
+    pub fn egzumer_family(&self) -> bool {
+        matches!(self, Variant::Egzumer | Variant::F4hwn)
+    }
+}
+
+/// CHIRP's k5_approve_firmware checks, class by class, plus
+/// toroid's F4HWN v4.x approval. Order matters only for strings
+/// that could match two classes; none do.
 pub fn classify_firmware(firmware: &str) -> Variant {
     // UVK5RadioEgzumer: CHIRP's egzumer driver approves exactly
     // the "EGZUMER " hello prefix (e.g. "EGZUMER v0.22").
     if firmware.starts_with("EGZUMER ") {
         return Variant::Egzumer;
+    }
+    // F4HWN: approve the v4.x line only ("F4HWN v4.3" hello).
+    // That is the V1-hardware egzumer descendant whose map was
+    // verified against its v4.3.0 CHIRP driver. F4HWN v5+ is
+    // UV-K1/UV-K5 V3 firmware with a different memory map, and
+    // pre-v4 encodings are unverified; both stay restricted.
+    if firmware.starts_with("F4HWN v4.") {
+        return Variant::F4hwn;
     }
     // OSFWUVK5Radio: exactly one approved build.
     if firmware == "OSFW-bd90ca3" {
@@ -414,8 +500,8 @@ impl Driver for Uvk5 {
         10
     }
     fn modes(&self) -> &'static [&'static str] {
-        // USB is egzumer-only; the backend load result trims it
-        // for non-egzumer images, and set_channel refuses it there.
+        // USB is egzumer/F4HWN-only; the backend load result
+        // trims it for other images, set_channel refuses it there.
         &["FM", "NFM", "AM", "NAM", "USB"]
     }
     fn power_levels(&self) -> &'static [&'static str] {
@@ -443,10 +529,15 @@ impl Driver for Uvk5 {
             .get(name_off..name_off + 16)
             .ok_or("image too short for channel names")?;
 
+        let variant = Self::variant_of(image);
+        let f4hwn = variant == Variant::F4hwn;
         let mut ch = Channel::empty(number);
         ch.tuning_step_x100 = 250;
         let freq_raw = u32::from_le_bytes([mem[0], mem[1], mem[2], mem[3]]);
-        let is_free = attr & 0x08 != 0;
+        // F4HWN has no is_free attribute bit (bit 3 is compander
+        // there); empty is the frequency alone, as in its CHIRP
+        // driver.
+        let is_free = !f4hwn && attr & 0x08 != 0;
         if is_free || freq_raw == 0xFFFF_FFFF || freq_raw == 0 {
             return Ok(ch);
         }
@@ -527,13 +618,13 @@ impl Driver for Uvk5 {
             ToneMode::None
         };
 
-        let egzumer = Self::variant_of(image) == Variant::Egzumer;
+        let egzumer = variant.egzumer_family();
         let bandwidth = mem[12] & 0x02 != 0;
         ch.mode = if egzumer {
             // modulation:4 — 0 FM, 1 AM, 2 USB; bandwidth picks
-            // the narrow variant (USB is always narrow in CHIRP's
-            // egzumer driver). Unknown modulation reads as FM,
-            // as CHIRP does.
+            // the narrow variant (USB is always narrow in the
+            // egzumer/F4HWN CHIRP drivers). Unknown modulation
+            // reads as FM, as CHIRP does.
             match (mem[11] >> 4, bandwidth) {
                 (1, true) => Mode::Nam,
                 (1, false) => Mode::Am,
@@ -550,15 +641,30 @@ impl Driver for Uvk5 {
                 (false, false) => Mode::Fm,
             }
         };
-        ch.bcl = mem[12] & 0x10 != 0;
-        ch.power = match (mem[12] >> 2) & 0x03 {
-            0b10 => Power::High,
-            0b01 => Power::Medium,
-            _ => Power::Low,
-        };
+        if f4hwn {
+            // Byte 0x0C: unk:1, tx_lock:1, bclo:1, txpower:3,
+            // bandwidth:1, freq_reverse:1. Power 7 HIGH, 6 MID,
+            // 5 LOW5 .. 1 LOW1, 0 USER; toroid's three levels
+            // read 7/6 as High/Med and everything below as Low
+            // (exact bits preserved on rewrite, see set_channel).
+            ch.tx_lock = mem[12] & 0x40 != 0;
+            ch.bcl = mem[12] & 0x20 != 0;
+            ch.power = match (mem[12] >> 2) & 0x07 {
+                0b111 => Power::High,
+                0b110 => Power::Medium,
+                _ => Power::Low,
+            };
+        } else {
+            ch.bcl = mem[12] & 0x10 != 0;
+            ch.power = match (mem[12] >> 2) & 0x03 {
+                0b10 => Power::High,
+                0b01 => Power::Medium,
+                _ => Power::Low,
+            };
+        }
         ch.frev = mem[12] & 0x01 != 0;
-        // Egzumer PTT-ID is 3 bits (adds 4 Apollo Quindar);
-        // stock is 2 bits in the same position.
+        // Egzumer/F4HWN PTT-ID is 3 bits (adds 4 Apollo
+        // Quindar); stock is 2 bits in the same position.
         ch.pttid = if egzumer {
             (mem[13] >> 1) & 0x07
         } else {
@@ -569,11 +675,16 @@ impl Driver for Uvk5 {
         ch.tuning_step_x100 = steps.get(mem[14] as usize).copied().unwrap_or(250);
         let scrambler = mem[15] & 0x0F;
         ch.scrambler = if (scrambler as usize) <= 10 { scrambler } else { 0 };
-        ch.scanlists = match (attr & 0x80 != 0, attr & 0x40 != 0) {
-            (true, true) => 3,
-            (true, false) => 1,
-            (false, true) => 2,
-            (false, false) => 0,
+        ch.scanlists = if f4hwn {
+            // scanlistx:3 bitmask — 1 list 1, 2 list 2, 4 list 3.
+            (attr >> 5) & 0x07
+        } else {
+            match (attr & 0x80 != 0, attr & 0x40 != 0) {
+                (true, true) => 3,
+                (true, false) => 1,
+                (false, true) => 2,
+                (false, false) => 0,
+            }
         };
         Ok(ch)
     }
@@ -584,10 +695,11 @@ impl Driver for Uvk5 {
             return err("image too short for UV-K5 channel data (expected a 0x2000-byte EEPROM dump)");
         }
         // Restricted firmware images are read-only, as in CHIRP
-        // (UVK5RestrictedRadio.set_memory raises). Egzumer images
-        // are editable with egzumer encoding.
+        // (UVK5RestrictedRadio.set_memory raises). Egzumer and
+        // F4HWN images are editable with their own encodings.
         let variant = Self::variant_of(image);
-        let egzumer = variant == Variant::Egzumer;
+        let egzumer = variant.egzumer_family();
+        let f4hwn = variant == Variant::F4hwn;
         if variant == Variant::Restricted {
             let fw = Self::firmware_of(image).unwrap_or_default();
             return err(format!(
@@ -600,9 +712,15 @@ impl Driver for Uvk5 {
         if ch.empty {
             image[mem_off..mem_off + 16].fill(0xFF);
             image[name_off..name_off + 16].fill(0xFF);
-            // scanlists off, is_free, band 0x7; compander bits are
-            // unmodeled here and preserved (CHIRP zeroes them).
-            image[attr_off] = (image[attr_off] & 0x30) | 0x0F;
+            // Compander bits are unmodeled and preserved (CHIRP
+            // zeroes them). Stock/egzumer: scanlists off, is_free,
+            // band 0x7. F4HWN (its CHIRP set_memory): scanlistx
+            // 0x7, band 0x7 — 0xFF before compander preservation.
+            image[attr_off] = if f4hwn {
+                (image[attr_off] & 0x18) | 0xE7
+            } else {
+                (image[attr_off] & 0x30) | 0x0F
+            };
             return Ok(());
         }
 
@@ -648,7 +766,7 @@ impl Driver for Uvk5 {
         }
         if ch.mode == Mode::Usb && !egzumer {
             return err(format!(
-                "channel {}: USB mode exists only on egzumer firmware",
+                "channel {}: USB mode exists only on egzumer/F4HWN firmware",
                 ch.number
             ));
         }
@@ -673,7 +791,8 @@ impl Driver for Uvk5 {
         if ch.scrambler > 10 {
             return err(format!("channel {}: scrambler out of range (off, 1-10)", ch.number));
         }
-        if ch.scanlists > 3 {
+        let scanlists_max = if f4hwn { 7 } else { 3 };
+        if ch.scanlists > scanlists_max {
             return err(format!("channel {}: scan lists out of range", ch.number));
         }
         let steps = if egzumer { STEPS_EGZUMER_X100 } else { STEPS_X100 };
@@ -686,7 +805,7 @@ impl Driver for Uvk5 {
                     ch.number,
                     ch.tuning_step_x100 / 100,
                     ch.tuning_step_x100 % 100,
-                    if egzumer { "egzumer firmware" } else { "UV-K5" }
+                    if egzumer { "egzumer/F4HWN firmware" } else { "UV-K5" }
                 )
             })? as u8;
         let (tx_tone, rx_tone) = channel_tones(ch)?;
@@ -719,7 +838,7 @@ impl Driver for Uvk5 {
         mem[8] = rxcode;
         mem[9] = txcode;
         mem[10] = (mem[10] & 0xCC) | (txflag << 4) | rxflag;
-        // Byte 0x0B: egzumer modulation:4,shift:4 fills the byte;
+        // Byte 0x0B: egzumer/F4HWN modulation:4,shift:4 fills it;
         // stock keeps its unmodeled bits around enable_am/shift.
         mem[11] = if egzumer {
             let modulation = match ch.mode {
@@ -732,19 +851,61 @@ impl Driver for Uvk5 {
             let enable_am = matches!(ch.mode, Mode::Am | Mode::Nam);
             (mem[11] & 0xCC) | if enable_am { 0x10 } else { 0 } | shift
         };
-        let txpower = match ch.power {
-            Power::High => 0b10,
-            Power::Medium => 0b01,
-            Power::Low => 0b00,
-        };
-        // USB is always narrow in CHIRP's egzumer driver.
+        // USB is always narrow in the egzumer/F4HWN CHIRP drivers.
         let bandwidth = matches!(ch.mode, Mode::Nfm | Mode::Nam | Mode::Usb);
-        mem[12] = (mem[12] & 0xE0)
-            | if ch.bcl { 0x10 } else { 0 }
-            | (txpower << 2)
-            | if bandwidth { 0x02 } else { 0 }
-            | if ch.frev { 0x01 } else { 0 };
-        // Byte 0x0D: egzumer PTT-ID is 3 bits, stock 2; preserve
+        // Power: rewriting a live channel at the same coarse
+        // level preserves its exact power bits (F4HWN USER/
+        // LOW1-4 and the unused stock value 3 round-trip
+        // byte-identical); a fresh channel or an actual power
+        // change writes the canonical value for the level.
+        let existing_power = if was_blank {
+            None
+        } else if f4hwn {
+            Some(match (mem[12] >> 2) & 0x07 {
+                0b111 => Power::High,
+                0b110 => Power::Medium,
+                _ => Power::Low,
+            })
+        } else {
+            Some(match (mem[12] >> 2) & 0x03 {
+                0b10 => Power::High,
+                0b01 => Power::Medium,
+                _ => Power::Low,
+            })
+        };
+        mem[12] = if f4hwn {
+            let txpower = if existing_power == Some(ch.power) {
+                (mem[12] >> 2) & 0x07
+            } else {
+                match ch.power {
+                    Power::High => 0b111,
+                    Power::Medium => 0b110,
+                    Power::Low => 0b101,
+                }
+            };
+            (mem[12] & 0x80)
+                | if ch.tx_lock { 0x40 } else { 0 }
+                | if ch.bcl { 0x20 } else { 0 }
+                | (txpower << 2)
+                | if bandwidth { 0x02 } else { 0 }
+                | if ch.frev { 0x01 } else { 0 }
+        } else {
+            let txpower = if existing_power == Some(ch.power) {
+                (mem[12] >> 2) & 0x03
+            } else {
+                match ch.power {
+                    Power::High => 0b10,
+                    Power::Medium => 0b01,
+                    Power::Low => 0b00,
+                }
+            };
+            (mem[12] & 0xE0)
+                | if ch.bcl { 0x10 } else { 0 }
+                | (txpower << 2)
+                | if bandwidth { 0x02 } else { 0 }
+                | if ch.frev { 0x01 } else { 0 }
+        };
+        // Byte 0x0D: egzumer/F4HWN PTT-ID is 3 bits, stock 2;
         // the unmodeled bits above it either way.
         let pttid_mask = if egzumer { 0xF0 } else { 0xF8 };
         mem[13] =
@@ -753,14 +914,19 @@ impl Driver for Uvk5 {
         mem[15] = (mem[15] & 0xF0) | (ch.scrambler & 0x0F);
         image[mem_off..mem_off + 16].copy_from_slice(&mem);
 
-        // Attributes: scan lists + band; compander preserved.
-        let scan_bits = match ch.scanlists {
-            1 => 0x80,
-            2 => 0x40,
-            3 => 0xC0,
-            _ => 0,
+        // Attributes: scan lists + band; compander preserved
+        // (bits 5-4 stock/egzumer, bits 4-3 F4HWN).
+        image[attr_off] = if f4hwn {
+            (image[attr_off] & 0x18) | (ch.scanlists << 5) | band
+        } else {
+            let scan_bits = match ch.scanlists {
+                1 => 0x80,
+                2 => 0x40,
+                3 => 0xC0,
+                _ => 0,
+            };
+            (image[attr_off] & 0x30) | scan_bits | band
         };
-        image[attr_off] = (image[attr_off] & 0x30) | scan_bits | band;
 
         // Name: 10 latin-1 bytes, space-padded, then six NULs
         // (byte-for-byte what CHIRP writes).
@@ -814,7 +980,7 @@ impl Driver for Uvk5 {
                 }
             }
         }
-        let egzumer = Self::variant_of(image) == Variant::Egzumer;
+        let egzumer = Self::variant_of(image).egzumer_family();
         for number in 1..=CHANNELS {
             match self.get_channel(image, number) {
                 Ok(ch) => {
@@ -875,10 +1041,18 @@ impl Driver for Uvk5 {
             ));
         }
         if radio_fw.is_empty() || radio_fw != image_fw {
+            // Exact-string identity: cross-variant uploads (e.g.
+            // egzumer image to F4HWN radio) refuse here, because
+            // the maps differ in modeled bits and settings
+            // semantics. Migrate by CSV into a fresh download.
             return err(format!(
-                "firmware mismatch: radio {:?} != image {:?}. \
+                "firmware mismatch: radio {:?} ({}) != image {:?} ({}). \
                  Nothing was written. Backup kept at {}.",
-                radio_fw, image_fw, backup_path
+                radio_fw,
+                classify_firmware(&radio_fw).label(),
+                image_fw,
+                classify_firmware(&image_fw).label(),
+                backup_path
             ));
         }
         Ok(())

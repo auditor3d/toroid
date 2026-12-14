@@ -161,8 +161,8 @@ pub enum Mode {
     /// UV-K5 airband AM / narrow AM; UV-5R rejects these.
     Am,
     Nam,
-    /// Egzumer UV-K5 SSB (USB) demodulation; other radios and
-    /// stock UV-K5 firmware reject it.
+    /// Egzumer/F4HWN UV-K5 SSB (USB) demodulation; other radios
+    /// and stock UV-K5 firmware reject it.
     Usb,
 }
 
@@ -216,12 +216,16 @@ pub struct Channel {
     /// Busy-channel lockout (UV-5R BCL, UV-K5 BCLO)
     pub bcl: bool,
     /// PTT-ID timing: 0 Off, 1 BOT, 2 EOT, 3 Both;
-    /// egzumer UV-K5 adds 4 Apollo Quindar.
+    /// egzumer/F4HWN UV-K5 adds 4 Apollo Quindar.
     pub pttid: u8,
     /// UV-5R PTT-ID code slot, 0-based (displayed 1-15)
     pub scode: u8,
-    /// UV-K5 scan lists: 0 none, 1 list 1, 2 list 2, 3 both
+    /// UV-K5 scan lists, a bitmask: 1 list 1, 2 list 2, and on
+    /// F4HWN firmware also 4 list 3 (so 0-3 stock/egzumer,
+    /// 0-7 F4HWN).
     pub scanlists: u8,
+    /// F4HWN UV-K5 per-channel TX lock; other drivers ignore it.
+    pub tx_lock: bool,
     /// UV-K5 frequency reverse (swap TX/RX)
     pub frev: bool,
     /// UV-K5 DTMF decode enable
@@ -256,6 +260,7 @@ impl Channel {
             pttid: 0,
             scode: 0,
             scanlists: 0,
+            tx_lock: false,
             frev: false,
             dtmf_decode: false,
             scrambler: 0,

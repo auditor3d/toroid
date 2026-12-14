@@ -1,6 +1,6 @@
 [package]
 name = "toroid"
-version = "0.2.0"
+version = "0.2.1-dev"
 edition = "2021"
 authors = ["Jon Graeter"]
 description = "Radio programming bench for the Baofeng UV-5R and Xindalong/Quansheng UV-K5 family, in Rust"

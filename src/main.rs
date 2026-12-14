@@ -78,7 +78,7 @@ fn main() -> ExitCode {
 }
 
 const HELP: &str = "\
-toroid 0.2.0 — radio programming bench
+toroid 0.2.1-dev — radio programming bench
   (Baofeng UV-5R; Xindalong / Quansheng UV-K5 family, new)
 
 Usage:
@@ -110,8 +110,10 @@ Radio prep (CHIRP's prompts, they matter): radio off, cable firmly
 in the mic/spkr jack, radio on with volume up, tuned to a quiet
 channel. UV-K5 family: turn the radio on BEFORE connecting the
 cable; it talks at 38400 baud and reports its firmware on hello.
-Stock/OSFW/UV-K1/egzumer firmware can upload; unsupported custom
-firmware (losehu, F4HWN, ...) is download-only, exactly as in CHIRP.
+Stock/OSFW/UV-K1/egzumer/F4HWN-v4 firmware can upload; unsupported
+custom firmware (losehu, F4HWN v5+, ...) is download-only, exactly
+as in CHIRP. An image uploads only to the exact firmware it was
+downloaded from — egzumer and F4HWN images do not cross.
 ";
 
 fn run(raw_args: &[String]) -> Result<()> {
@@ -327,6 +329,10 @@ fn format_channel(ch: &Channel) -> String {
         1 => " scan1",
         2 => " scan2",
         3 => " scan1+2",
+        4 => " scan3",
+        5 => " scan1+3",
+        6 => " scan2+3",
+        7 => " scan1+2+3",
         _ => "",
     };
     format!(
@@ -514,6 +520,7 @@ fn import_csv_into(drv: &dyn Driver, image_path: &str, csv_path: &str, clear: bo
                 merged.pttid = existing.pttid;
                 merged.scode = existing.scode;
                 merged.scanlists = existing.scanlists;
+                merged.tx_lock = existing.tx_lock;
                 merged.frev = existing.frev;
                 merged.dtmf_decode = existing.dtmf_decode;
                 merged.scrambler = existing.scrambler;
@@ -713,14 +720,14 @@ fn load_json(drv: &dyn Driver, file: &str, image: &[u8]) -> Result<Json> {
     } else {
         String::new()
     };
-    // USB demodulation exists only on egzumer firmware; don't
-    // offer it for stock/OSFW/UV-K1/restricted images.
+    // USB demodulation exists only on egzumer/F4HWN firmware;
+    // don't offer it for stock/OSFW/UV-K1/restricted images.
     let modes: Vec<Json> = drv
         .modes()
         .iter()
         .filter(|m| {
             **m != "USB"
-                || (drv.id() == "uvk5" && classify_firmware(&firmware) == Variant::Egzumer)
+                || (drv.id() == "uvk5" && classify_firmware(&firmware).egzumer_family())
         })
         .map(|m| Json::Str(m.to_string()))
         .collect();
@@ -794,6 +801,7 @@ fn channel_json(ch: &Channel) -> Json {
         // Displayed 1-15 in the UI; stored 0-14.
         ("scode".into(), Json::Num((ch.scode as u16 + 1) as f64)),
         ("scanlists".into(), Json::Num(ch.scanlists as f64)),
+        ("tx_lock".into(), Json::Bool(ch.tx_lock)),
         ("frev".into(), Json::Bool(ch.frev)),
         ("dtmf_decode".into(), Json::Bool(ch.dtmf_decode)),
         ("scrambler".into(), Json::Num(ch.scrambler as f64)),
@@ -861,6 +869,7 @@ fn channel_from_json(j: &Json) -> Result<Channel> {
     let scode = j.get("scode").and_then(|v| v.as_f64()).unwrap_or(1.0) as i64;
     ch.scode = (scode - 1).clamp(0, 14) as u8;
     ch.scanlists = j.get("scanlists").and_then(|v| v.as_f64()).unwrap_or(0.0) as u8;
+    ch.tx_lock = j.get("tx_lock").and_then(|v| v.as_bool()).unwrap_or(false);
     ch.frev = j.get("frev").and_then(|v| v.as_bool()).unwrap_or(false);
     ch.dtmf_decode = j.get("dtmf_decode").and_then(|v| v.as_bool()).unwrap_or(false);
     ch.scrambler = j.get("scrambler").and_then(|v| v.as_f64()).unwrap_or(0.0) as u8;

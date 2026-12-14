@@ -35,6 +35,15 @@ Specifically:
     header) — egzumer variant approval ("EGZUMER " hello),
     modulation/PTT-ID/step/band encoding differences ported in
     v0.2.
+  - uvk5_egzumer_f4hwn_ver_4_3_0.py (F4HWN project's dedicated
+    CHIRP driver for F4HWN v4.3 firmware, from
+    github.com/armel/uv-k5-chirp-driver; re-adapted for
+    egzumer/F4HWN by JOC2, GPL per its file header) — F4HWN
+    variant approval ("F4HWN v4." hello), 3-bit power/BCLO/
+    TX-lock byte, third scan list, and attribute layout ported
+    in 0.2.1-dev. The F4HWN v4.3 firmware source
+    (github.com/armel/uv-k5-firmware-custom, Apache-2.0) was
+    read to verify the memory map; no firmware code is included.
   - chirp/chirp_common.py (channel model, tone/DTCS tables, CSV
     column format, .img metadata trailer format)
   - chirp/drivers/generic_csv.py (CSV import/export behavior)

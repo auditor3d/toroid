@@ -222,8 +222,21 @@ fn variant_classification_matches_chirp() {
     assert_eq!(Variant::Egzumer.label(), "egzumer custom firmware");
     assert_eq!(Variant::Egzumer.rclass(), "UVK5RadioEgzumer");
     assert_eq!(Variant::Egzumer.variant_tag(), "egzumer");
+    // F4HWN: v4.x only (V1 hardware, verified map). v5+ is
+    // UV-K1/UV-K5 V3 firmware with a different map; pre-v4 is
+    // unverified; lookalikes do not match.
+    for fw in ["F4HWN v4.3", "F4HWN v4.0", "F4HWN v4.2.1"] {
+        assert_eq!(classify_firmware(fw), Variant::F4hwn, "{}", fw);
+    }
+    assert_eq!(Variant::F4hwn.label(), "F4HWN custom firmware");
+    assert_eq!(Variant::F4hwn.rclass(), "UVK5RadioEgzumer");
+    assert_eq!(Variant::F4hwn.variant_tag(), "f4hwn");
+    assert!(Variant::F4hwn.egzumer_family());
+    assert!(Variant::Egzumer.egzumer_family());
+    assert!(!Variant::Stock.egzumer_family());
     for fw in [
-        "EGZUMER", "EGZUMERv0.22", "losehu", "F4HWN v4.3", "7.02.01", "7.04.01", "OSFW-other", "",
+        "EGZUMER", "EGZUMERv0.22", "losehu", "F4HWN", "F4HWNv4.3", "f4hwn v4.3", "F4HWN v3.9",
+        "F4HWN v5.8.0", "F4HWN v7.0.0", "7.02.01", "7.04.01", "OSFW-other", "",
     ] {
         assert_eq!(classify_firmware(fw), Variant::Restricted, "{}", fw);
     }
@@ -798,4 +811,278 @@ fn mock_upload_egzumer_writes_prog_region_only() {
     )]));
     assert_eq!(d.get_channel(&radio_image, 62).unwrap().name, "EDITED");
     assert_eq!(radio.resets, 1);
+}
+
+// ---------- F4HWN v4.x firmware ----------
+
+/// Synthetic F4HWN image: CHIRP fixture EEPROM bytes relabeled
+/// "F4HWN v4.3", with F4HWN-specific encodings written through
+/// the driver plus raw bytes for the levels toroid's three
+/// power levels do not name. NOT a hardware capture —
+/// constructed from the F4HWN CHIRP driver v4.3.0 memory format
+/// and the v4.3 firmware source.
+fn synthetic_f4hwn_image() -> Vec<u8> {
+    let d = drv();
+    let mut image = fixture_with_firmware("F4HWN v4.3");
+    // ENABLE_WIDE_RX build-option bit (0x1FF1 bit 1), same place
+    // as egzumer; F4HWN settings above PROG_SIZE (0x1FF2..) and
+    // settings-region bytes toroid must preserve untouched.
+    image[0x1FF1] |= 0x02;
+    image[0x0F18] = 0x05; // scan-list default/enables (3 lists)
+    image[0x0F40] = 0x08; // flock (extended F4HWN list)
+    image[0x1C00] = 0xA5; // DTMF contacts
+    image[0x1E00] = 0x3C; // calibration
+    image[0x1FF3] = 0x77; // spectrum state
+    image[0x1FF7] = 0x21; // set_pwr/set_ptt
+
+    // USB + Apollo PTT-ID + 8.33 step + all three scan lists +
+    // TX lock + BCLO: F4HWN byte 0x0C / attribute layout.
+    let mut usb = Channel::empty(60);
+    usb.empty = false;
+    usb.freq_hz = 124_200_000;
+    usb.name = "SDF TWR".to_string();
+    usb.duplex = Duplex::Off;
+    usb.mode = Mode::Usb;
+    usb.power = Power::Low;
+    usb.pttid = 4;
+    usb.tuning_step_x100 = 833;
+    usb.scanlists = 7;
+    usb.tx_lock = true;
+    usb.bcl = true;
+    d.set_channel(&mut image, &usb).unwrap();
+    // Compander bits (attribute 0x18 on F4HWN) are unmodeled
+    // and must survive a get/set round-trip.
+    image[0x0D60 + 59] |= 0x10;
+
+    // AM airband, MID power (6), scan list 3 only.
+    let mut am = Channel::empty(61);
+    am.empty = false;
+    am.freq_hz = 119_500_000;
+    am.name = "LOU TWR".to_string();
+    am.duplex = Duplex::Off;
+    am.mode = Mode::Am;
+    am.power = Power::Medium;
+    am.tuning_step_x100 = 2500;
+    am.scanlists = 4;
+    d.set_channel(&mut image, &am).unwrap();
+
+    // A LOW2 channel (power bits 0b010) written raw, as the
+    // radio itself would store it: toroid reads it as Low and
+    // must preserve the exact bits on rewrite.
+    let mut low2 = Channel::empty(62);
+    low2.empty = false;
+    low2.freq_hz = 146_520_000;
+    low2.name = "2M CALL".to_string();
+    low2.power = Power::Low;
+    low2.tuning_step_x100 = 500;
+    low2.scanlists = 5; // lists 1+3
+    d.set_channel(&mut image, &low2).unwrap();
+    image[61 * 16 + 12] = (image[61 * 16 + 12] & !0x1C) | (0b010 << 2);
+    image
+}
+
+#[test]
+fn f4hwn_encoding_round_trips_byte_identical() {
+    let d = drv();
+    let image = synthetic_f4hwn_image();
+    assert_eq!(d.validate_image(&image), Vec::<String>::new());
+    assert_eq!(d.image_firmware(&image), "F4HWN v4.3");
+
+    let usb = d.get_channel(&image, 60).unwrap();
+    assert_eq!(usb.mode, Mode::Usb);
+    assert_eq!(usb.pttid, 4);
+    assert_eq!(usb.tuning_step_x100, 833);
+    assert_eq!(usb.scanlists, 7);
+    assert!(usb.tx_lock);
+    assert!(usb.bcl);
+    assert_eq!(usb.power, Power::Low);
+    // Byte 0x0B modulation 2 (USB) | shift 2; byte 0x0C:
+    // tx_lock 0x40 | bclo 0x20 | LOW5 0b101<<2 | narrow 0x02.
+    assert_eq!(image[59 * 16 + 11], 0x22);
+    assert_eq!(image[59 * 16 + 12], 0x40 | 0x20 | 0x14 | 0x02);
+    // Attribute: scanlistx 7<<5 | compander 0x18 (0x10 set
+    // above, 0x08 carried from the fixture) | band 1.
+    assert_eq!(image[0x0D60 + 59], 0xE0 | 0x18 | 1);
+
+    let am = d.get_channel(&image, 61).unwrap();
+    assert_eq!(am.mode, Mode::Am);
+    assert_eq!(am.power, Power::Medium);
+    assert_eq!(am.scanlists, 4);
+    assert!(!am.tx_lock);
+    assert_eq!((image[60 * 16 + 12] >> 2) & 0x07, 0b110); // MID
+
+    let low2 = d.get_channel(&image, 62).unwrap();
+    assert_eq!(low2.power, Power::Low);
+    assert_eq!(low2.scanlists, 5);
+
+    // Get/set every live channel: byte-identical, including
+    // LOW2 power bits, compander, F4HWN settings, calibration.
+    // (Fixture channels were stock-encoded; under F4HWN rules
+    // they still decode/re-encode to themselves because power
+    // bits are preserved at the same coarse level and the
+    // attribute compander/is_free bits ride through.)
+    let mut again = image.clone();
+    for n in 1..=200 {
+        let ch = d.get_channel(&image, n).unwrap();
+        if !ch.empty {
+            d.set_channel(&mut again, &ch).unwrap();
+        }
+    }
+    assert_eq!(again, image);
+}
+
+#[test]
+fn f4hwn_single_edit_is_isolated_and_preserves_settings() {
+    let d = drv();
+    let image = synthetic_f4hwn_image();
+    let mut edited = image.clone();
+    let mut ch = d.get_channel(&edited, 62).unwrap();
+    ch.name = "RENAMED".to_string();
+    d.set_channel(&mut edited, &ch).unwrap();
+    let name_range = (0x0F50 + 61 * 16)..(0x0F50 + 62 * 16);
+    for (i, (a, b)) in image.iter().zip(edited.iter()).enumerate() {
+        if a != b {
+            assert!(name_range.contains(&i), "byte {:#x} changed outside name", i);
+        }
+    }
+    for addr in [0x0F18, 0x0F40, 0x1C00, 0x1E00, 0x1FF1, 0x1FF3, 0x1FF7] {
+        assert_eq!(edited[addr], image[addr], "byte {:#x} preserved", addr);
+    }
+    // Clearing a channel writes the F4HWN empty attribute
+    // (scanlistx 7, band 7; compander preserved).
+    let mut cleared = image.clone();
+    d.set_channel(&mut cleared, &Channel::empty(60)).unwrap();
+    assert_eq!(cleared[0x0D60 + 59], 0xE7 | 0x18);
+    assert!(d.get_channel(&cleared, 60).unwrap().empty);
+}
+
+#[test]
+fn f4hwn_power_change_writes_canonical_bits() {
+    let d = drv();
+    let mut image = synthetic_f4hwn_image();
+    // LOW2 -> High is an actual change: canonical 0b111.
+    let mut ch = d.get_channel(&image, 62).unwrap();
+    ch.power = Power::High;
+    d.set_channel(&mut image, &ch).unwrap();
+    assert_eq!((image[61 * 16 + 12] >> 2) & 0x07, 0b111);
+    // High -> Low: canonical LOW5 0b101, not LOW2.
+    ch.power = Power::Low;
+    d.set_channel(&mut image, &ch).unwrap();
+    assert_eq!((image[61 * 16 + 12] >> 2) & 0x07, 0b101);
+    // Scan list 3 does not exist on egzumer/stock.
+    let mut egzumer = fixture_with_firmware("EGZUMER v0.22");
+    let mut bad = Channel::empty(60);
+    bad.empty = false;
+    bad.freq_hz = 146_520_000;
+    bad.tuning_step_x100 = 500;
+    bad.scanlists = 4;
+    assert!(d.set_channel(&mut egzumer, &bad).is_err());
+    bad.scanlists = 8;
+    let mut f4hwn = fixture_with_firmware("F4HWN v4.3");
+    assert!(d.set_channel(&mut f4hwn, &bad).is_err());
+}
+
+#[test]
+fn louisville_csv_imports_into_f4hwn_image() {
+    let d = drv();
+    let text = include_str!("fixtures/louisville-uvk5.csv");
+    let rows = import_csv(text).unwrap();
+    assert_eq!(rows.len(), 155);
+
+    let mut image = synthetic_f4hwn_image();
+    for n in 1..=200 {
+        d.set_channel(&mut image, &Channel::empty(n)).unwrap();
+    }
+    for ch in &rows {
+        d.set_channel(&mut image, ch).unwrap();
+    }
+    assert_eq!(d.validate_image(&image), Vec::<String>::new());
+    let live: Vec<Channel> = (1..=200)
+        .map(|n| d.get_channel(&image, n).unwrap())
+        .filter(|c| !c.empty)
+        .collect();
+    assert_eq!(live.len(), 155);
+    assert_eq!(live[0].name, "2M CALL");
+    assert_eq!(live[0].power, Power::High);
+    // CSV 5.0W -> HIGH bits 0b111; CSV 1.0W -> Low -> LOW5.
+    assert_eq!((image[12] >> 2) & 0x07, 0b111);
+    let low = live.iter().find(|c| c.power == Power::Low).unwrap();
+    assert_eq!((image[(low.number - 1) * 16 + 12] >> 2) & 0x07, 0b101);
+    let sdf = live.iter().find(|c| c.name == "SDF TWR").unwrap();
+    assert_eq!(sdf.mode, Mode::Am);
+    assert_eq!(sdf.duplex, Duplex::Off);
+    assert_eq!(d.image_firmware(&image), "F4HWN v4.3");
+    // F4HWN settings/calibration survived the import untouched.
+    assert_eq!(image[0x1FF7], 0x21);
+    assert_eq!(image[0x1E00], 0x3C);
+}
+
+#[test]
+fn mock_download_upload_f4hwn_writes_prog_region_only() {
+    let d = drv();
+    let mut radio = MockRadio::new("F4HWN v4.3");
+    radio.image = synthetic_f4hwn_image()[..uvk5::MEM_SIZE].to_vec();
+    let (image, fw) = d.download_with_firmware(&mut radio, &mut |_, _, _| {}).unwrap();
+    assert_eq!(fw, "F4HWN v4.3");
+    assert_eq!(image.len(), uvk5::MEM_SIZE);
+
+    let mut image = synthetic_f4hwn_image();
+    let mut ch = d.get_channel(&image, 62).unwrap();
+    ch.name = "EDITED".to_string();
+    d.set_channel(&mut image, &ch).unwrap();
+    image[0x1F00] = 0x42; // calibration scribble: never written
+    image[0x1FF7] = 0x55; // F4HWN settings scribble: never written
+
+    let mut radio = MockRadio::new("F4HWN v4.3");
+    radio.image = synthetic_f4hwn_image()[..uvk5::MEM_SIZE].to_vec();
+    let above_prog = radio.image[uvk5::PROG_SIZE..].to_vec();
+    d.upload(&mut radio, &image, &mut |_, _, _| {}).unwrap();
+    assert_eq!(radio.written.len(), uvk5::PROG_SIZE / uvk5::MEM_BLOCK);
+    assert!(radio
+        .written
+        .iter()
+        .all(|(off, data)| *off < uvk5::PROG_SIZE && data.len() == uvk5::MEM_BLOCK));
+    assert_eq!(radio.image[uvk5::PROG_SIZE..], above_prog[..]);
+    let mut radio_image = radio.image.clone();
+    radio_image.extend_from_slice(&make_metadata_trailer(&[(
+        "uvk5_firmware",
+        "F4HWN v4.3",
+    )]));
+    assert_eq!(d.get_channel(&radio_image, 62).unwrap().name, "EDITED");
+    assert_eq!(radio.resets, 1);
+}
+
+#[test]
+fn mock_upload_cross_variant_and_restricted_write_zero_blocks() {
+    let d = drv();
+    // Egzumer image -> F4HWN radio and vice versa: the maps
+    // differ, so both refuse with zero blocks written.
+    let image = fixture_with_firmware("EGZUMER v0.22");
+    let mut radio = MockRadio::new("F4HWN v4.3");
+    let err = d.upload(&mut radio, &image, &mut |_, _, _| {}).unwrap_err();
+    assert!(err.contains("firmware mismatch"), "{}", err);
+    assert!(err.contains("F4HWN custom firmware"), "{}", err);
+    assert!(radio.written.is_empty());
+    let image = fixture_with_firmware("F4HWN v4.3");
+    let mut radio = MockRadio::new("EGZUMER v0.22");
+    let err = d.upload(&mut radio, &image, &mut |_, _, _| {}).unwrap_err();
+    assert!(err.contains("firmware mismatch"), "{}", err);
+    assert!(radio.written.is_empty());
+    // Cross-version F4HWN also refuses (exact-string identity).
+    let mut radio = MockRadio::new("F4HWN v4.2");
+    let err = d.upload(&mut radio, &image, &mut |_, _, _| {}).unwrap_err();
+    assert!(err.contains("firmware mismatch"), "{}", err);
+    assert!(radio.written.is_empty());
+    // F4HWN v5 (K1/V3 map) is restricted: download-only.
+    let image = fixture_with_firmware("F4HWN v5.8.0");
+    let mut radio = MockRadio::new("F4HWN v5.8.0");
+    let err = d.upload(&mut radio, &image, &mut |_, _, _| {}).unwrap_err();
+    assert!(err.contains("Upload is disabled"), "{}", err);
+    assert!(radio.written.is_empty());
+    // verify_backup gates the same way.
+    let f4hwn = fixture_with_firmware("F4HWN v4.3");
+    let egzumer = fixture_with_firmware("EGZUMER v0.22");
+    assert!(d.verify_backup(&f4hwn, &f4hwn, "b.img").is_ok());
+    assert!(d.verify_backup(&f4hwn, &egzumer, "b.img").is_err());
+    assert!(d.verify_backup(&egzumer, &f4hwn, "b.img").is_err());
 }
