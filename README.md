@@ -1,7 +1,9 @@
 # toroid
 
 A radio programming bench in Rust, with an original Quickshell UI.
-v0.1 speaks one radio: the **Baofeng UV-5R**. Drivers are ported one
+It speaks the **Baofeng UV-5R** (v0.1, hardware-verified) and, new
+in v0.2-dev, the **Xindalong UV-K5 / Quansheng UV-K5 family**.
+Drivers are ported one
 family at a time from [CHIRP](https://chirpmyradio.com) — toroid is
 its own app (own name, own UI, own safety model), not a CHIRP fork,
 but the driver knowledge comes from CHIRP and is credited in NOTICE.
@@ -22,9 +24,11 @@ with no network.
 > the backup toroid makes before any upload — it is your undo —
 > and download from your own radio first (see Safety model).
 
-## What v0.1 does
+## What it does
 
-- **Channel editor GUI** (`toroid [image.img]`): all 128 channels,
+- **Channel editor GUI** (`toroid [--radio uv5r|uvk5] [image.img]`,
+  with a radio selector in the rail): all 128 UV-5R channels (or
+  200 UV-K5 channels, numbered 1–200 as in CHIRP),
   editable name / frequency / duplex / offset / tone mode + value /
   power / FM-NFM / scan skip, plus an inspector for CTCSS encode and
   decode tones, DTCS codes and polarity, cross modes, BCL, PTT-ID
@@ -43,15 +47,49 @@ with no network.
   directly.
 - **CLI**: `ports` (with per-port accessibility), `fix-access`,
   `download`, `upload`, `list`, `show`, `validate`, `export-csv`,
-  `import-csv`. `toroid --help` has the details.
+  `import-csv`, all taking `--radio uv5r|uvk5` (default `uv5r`, or
+  `$TOROID_RADIO`). `toroid --help` has the details.
 - **Cable access with zero setup**: no group membership, no
   re-login (see below).
 
 Radio settings editing (squelch, VOX, display, DTMF, …) is a later
-version. In v0.1 every byte toroid doesn't model — settings, VFOs,
-ANI, aux block, unmodeled channel bits — is preserved untouched:
-an unmodified image round-trips byte-identical (tested), and editing
-one channel changes only that channel's bytes (tested).
+version. Every byte toroid doesn't model — settings, VFOs, ANI, aux
+block, calibration, unmodeled channel bits — is preserved
+untouched: an unmodified image round-trips byte-identical
+(tested, both radios), and editing one channel changes only that
+channel's bytes (tested, both radios).
+
+## UV-K5 family (v0.2-dev, new — not yet hardware-tested)
+
+The Xindalong UV-K5 is a clone of the Quansheng UV-K5; CHIRP has no
+Xindalong entry, and its `uvk5.py` is what this driver ports.
+Select it with `--radio uvk5` or the GUI radio selector.
+
+- **200 channels** (1–200), 10-character names, FM/NFM/AM/NAM,
+  High/Med/Low power, per-channel tuning step, scan lists 1/2,
+  BCLO, frequency reverse, DTMF decode, scrambler, PTT-ID — the
+  channel fields CHIRP models. Settings, VFO memories, DTMF
+  contacts, and the calibration region (0x1D00–0x2000, never
+  written) are preserved untouched.
+- **Clone protocol at 38400 8N1**: XOR-obfuscated packets with
+  CRC16-XMODEM, hello handshake reporting the firmware string,
+  0x80-byte block read/write, radio reset after upload — ported
+  from CHIRP, framing pinned by golden-byte tests from CHIRP
+  itself.
+- **Firmware variants, exactly as CHIRP's classes**: stock OEM
+  firmware (also Retevis RA79 / MaxTalker TK-6), OSFW-bd90ca3,
+  and UV-K1 7.03.x can download and upload. Any other firmware
+  (egzumer, losehu, other custom builds) is **download-only /
+  read-only**, as in CHIRP. The firmware string from hello is
+  stored in the image's CHIRP metadata trailer (`uvk5_firmware`)
+  on download; upload refuses if the image has no firmware
+  identity or it doesn't match the radio that just answered.
+- **First hardware test is download-first**: plug in the
+  Xindalong, `toroid --radio uvk5 download /dev/ttyUSB0 uvk5.img`,
+  check the firmware string it reports and that the channels look
+  right, and only then try an edit + upload (which backs up and
+  verifies first, as always). Radio prep differs from the UV-5R:
+  turn the radio **on before** connecting the cable.
 
 ## Safety model
 
@@ -126,15 +164,18 @@ Needs `quickshell` for the GUI; the CLI works without it.
 cargo test
 ```
 
-24 tests: decode cross-checked against CHIRP itself, byte-identical
-round-trip of CHIRP's UV-5R test image, single-channel edit
-isolation, CSV round-trip, ident parsing (including the 12-byte
-variant and the blacklist), clone download/upload against a mock
-radio — including proof that a firmware-generation mismatch writes
-zero blocks — plus cable-access tests pinning the exact fixed
-privileged command (no interpolation) and the accessibility logic,
-plus serial tests pinning the actual 9600 baud rate and 8N1 termios
-configuration on a pty (the v0.1.1 baud fix).
+39 tests: decode cross-checked against CHIRP itself for both
+radios, byte-identical round-trip of CHIRP's UV-5R and UV-K5 test
+images, single-channel edit isolation, CSV round-trip, ident/hello
+parsing (UV-5R 12-byte ident and blacklist; UV-K5 firmware variant
+classification and programming-mode refusal), packet framing
+golden bytes from CHIRP's own `_send_command`, clone
+download/upload against mock radios — including proof that
+firmware mismatches and restricted firmware write zero blocks —
+plus cable-access tests pinning the exact fixed privileged
+command (no interpolation) and the accessibility logic, plus
+serial tests pinning the actual 9600 and 38400 baud rates and 8N1
+termios configuration on a pty (the v0.1.1 baud fix).
 
 Real-hardware read/write is verified as of v0.1.1 (see the
 status note at the top); the mock tests remain as regression
@@ -144,8 +185,9 @@ coverage for protocol shape.
 
 - Radio settings editor (the `settings`/`ani`/VFO structs are already
   mapped in `src/drivers/uv5r.rs` comments)
-- More drivers, family by family: UV-82 / BF-F8HP (same file in
-  CHIRP), then whatever radio is on the bench next
+- Hardware-verify the UV-K5 driver (download first), then more
+  drivers, family by family: UV-82 / BF-F8HP (same file in CHIRP),
+  then whatever radio is on the bench next
 - RepeaterBook / stock-config import
 - AUR package (`yay -S toroid`; packaging in `packaging/aur/`)
 

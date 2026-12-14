@@ -1,6 +1,7 @@
 //! Serial ports with no external crates: termios via extern "C".
-//! 9600 8N1 raw, DTR+RTS asserted (CHIRP's WANTS_DTR/WANTS_RTS),
-//! read timeouts so a silent cable fails instead of hanging.
+//! 8N1 raw at the driver's baud rate (UV-5R 9600, UV-K5 38400),
+//! DTR+RTS asserted (CHIRP's WANTS_DTR/WANTS_RTS), read timeouts
+//! so a silent cable fails instead of hanging.
 //!
 //! Set TOROID_DEBUG=1 to hex-dump every TX/RX byte with timestamps
 //! to stderr (off by default; works for CLI and GUI backend alike).
@@ -28,6 +29,9 @@ const TIOCM_RTS: i32 = 0x004;
 // that was the v0.1 live-radio bug: the port ran at 13 baud and the
 // radio's reply came back as garbage (0xb0 instead of ACK).
 const B9600: u32 = 9600;
+/// UV-K5 family baud rate; glibc speed_t is the rate itself, same
+/// as B9600 above (B38400 is 38400U, not the CBAUD pattern 0o17).
+const B38400: u32 = 38400;
 const CSIZE: u32 = 0o60;
 const CS8: u32 = 0o60;
 const CREAD: u32 = 0o200;
@@ -142,6 +146,7 @@ fn hex_dump(data: &[u8]) -> String {
 pub struct SerialPort {
     fd: RawFd,
     path: String,
+    baud: u32,
     /// Per-read-call deadline; CHIRP sets serial.timeout = 1 in
     /// _do_ident and it stays for the whole clone session.
     pub read_timeout: Duration,
@@ -170,8 +175,11 @@ impl SerialPort {
 
 impl SerialPort {
     pub fn open(path: &str, baud: u32) -> Result<SerialPort> {
-        if baud != 9600 {
-            return err(format!("toroid serial layer only does 9600 baud for now (asked {})", baud));
+        if baud != B9600 && baud != B38400 {
+            return err(format!(
+                "toroid serial layer does 9600 (UV-5R) and 38400 (UV-K5) baud for now (asked {})",
+                baud
+            ));
         }
         let c_path = CString::new(path).map_err(|_| "invalid port path".to_string())?;
         let fd = unsafe { open(c_path.as_ptr(), O_RDWR | O_NOCTTY | O_NONBLOCK) };
@@ -186,6 +194,7 @@ impl SerialPort {
         let port = SerialPort {
             fd,
             path: path.to_string(),
+            baud,
             read_timeout: Duration::from_secs(1),
             debug: debug_enabled(),
             opened: Instant::now(),
@@ -196,7 +205,7 @@ impl SerialPort {
         // line power from these).
         port.assert_dtr_rts();
         port.configure()?;
-        port.trace("configured 9600 8N1 raw, DTR+RTS asserted, input flushed");
+        port.trace(&format!("configured {} 8N1 raw, DTR+RTS asserted, input flushed", baud));
         Ok(port)
     }
 
@@ -234,7 +243,7 @@ impl SerialPort {
             tio.c_cflag |= CS8 | CREAD | CLOCAL;
             tio.c_cc[VMIN] = 0;
             tio.c_cc[VTIME] = 1; // 0.1 s read tick; deadline handled in read_exact
-            if cfsetispeed(&mut tio, B9600) != 0 || cfsetospeed(&mut tio, B9600) != 0 {
+            if cfsetispeed(&mut tio, self.baud) != 0 || cfsetospeed(&mut tio, self.baud) != 0 {
                 return err(os_error(&format!("cfset*speed {}", self.path)));
             }
             if tcsetattr(self.fd, TCSANOW, &tio) != 0 {
@@ -248,10 +257,10 @@ impl SerialPort {
                 return err(os_error(&format!("tcgetattr {}", self.path)));
             }
             let (ispeed, ospeed) = (cfgetispeed(&check), cfgetospeed(&check));
-            if ispeed != B9600 || ospeed != B9600 {
+            if ispeed != self.baud || ospeed != self.baud {
                 return err(format!(
-                    "{}: baud did not stick (in {} out {}, wanted 9600)",
-                    self.path, ispeed, ospeed
+                    "{}: baud did not stick (in {} out {}, wanted {})",
+                    self.path, ispeed, ospeed, self.baud
                 ));
             }
             self.assert_dtr_rts();
@@ -357,6 +366,7 @@ mod tests {
         // glibc cfsetispeed takes the baud rate itself; the CBAUD
         // bit pattern (13) silently configured 13 baud in v0.1.
         assert_eq!(B9600, 9600);
+        assert_eq!(B38400, 38400);
     }
 
     #[test]
@@ -369,6 +379,16 @@ mod tests {
     /// SerialPort and prove the line really ends up at 9600 8N1.
     #[test]
     fn configure_sets_9600_8n1_on_a_pty() {
+        configure_sets_baud_8n1_on_a_pty(9600);
+    }
+
+    /// Same proof at the UV-K5 family's 38400 baud.
+    #[test]
+    fn configure_sets_38400_8n1_on_a_pty() {
+        configure_sets_baud_8n1_on_a_pty(38400);
+    }
+
+    fn configure_sets_baud_8n1_on_a_pty(baud: u32) {
         extern "C" {
             fn posix_openpt(flags: i32) -> i32;
             fn grantpt(fd: i32) -> i32;
@@ -386,11 +406,11 @@ mod tests {
                 .to_string_lossy()
                 .into_owned();
 
-            let port = SerialPort::open(&slave, 9600).expect("open pty slave");
+            let port = SerialPort::open(&slave, baud).expect("open pty slave");
             let mut tio: Termios = std::mem::zeroed();
             assert_eq!(tcgetattr(port.fd, &mut tio), 0);
-            assert_eq!(cfgetispeed(&tio), 9600, "input baud");
-            assert_eq!(cfgetospeed(&tio), 9600, "output baud");
+            assert_eq!(cfgetispeed(&tio), baud, "input baud");
+            assert_eq!(cfgetospeed(&tio), baud, "output baud");
             assert_eq!(tio.c_cflag & CSIZE, CS8, "8 data bits");
             assert_eq!(tio.c_cflag & PARENB, 0, "no parity");
             assert_eq!(tio.c_cflag & CSTOPB, 0, "1 stop bit");

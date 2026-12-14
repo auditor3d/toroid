@@ -231,6 +231,9 @@ impl Uv5r {
 }
 
 impl Driver for Uv5r {
+    fn id(&self) -> &'static str {
+        "uv5r"
+    }
     fn vendor(&self) -> &'static str {
         "Baofeng"
     }
@@ -405,6 +408,19 @@ impl Driver for Uv5r {
                 ));
             }
         }
+        if ch.power == Power::Medium {
+            return err(format!(
+                "channel {}: Medium power does not exist on the UV-5R (High/Low only)",
+                ch.number
+            ));
+        }
+        if matches!(ch.mode, Mode::Am | Mode::Nam) {
+            return err(format!(
+                "channel {}: {} mode does not exist on the UV-5R (FM/NFM only)",
+                ch.number,
+                ch.mode.as_str()
+            ));
+        }
         if ch.scode > 14 {
             return err(format!("channel {}: PTT-ID code slot out of range", ch.number));
         }
@@ -436,6 +452,7 @@ impl Driver for Uv5r {
             | match ch.power {
                 Power::High => 0,
                 Power::Low => 1,
+                Power::Medium => 0, // refused above; unreachable
             };
         mem[15] = (mem[15] & 0xB0)
             | if ch.mode == Mode::Fm { 0x40 } else { 0 }
@@ -515,8 +532,38 @@ impl Driver for Uv5r {
         problems
     }
 
+    fn image_firmware(&self, image: &[u8]) -> String {
+        firmware_string(image)
+    }
+
     fn download(&self, pipe: &mut dyn Transport, progress: Progress) -> Result<Vec<u8>> {
         download(self, pipe, progress)
+    }
+
+    fn verify_backup(&self, image: &[u8], backup: &[u8], backup_path: &str) -> Result<()> {
+        if image.len() < MAIN_END || backup.len() < MAIN_END {
+            return err("image is too short to upload");
+        }
+        if backup[0..8] != image[0..8] {
+            return err(format!(
+                "ident mismatch: radio ident {:02x?} != image ident {:02x?}. \
+                 Nothing was written. Backup kept at {}. \
+                 Download from this radio, edit that image, and upload it back.",
+                &backup[0..8],
+                &image[0..8],
+                backup_path
+            ));
+        }
+        let radio_fw = firmware_string(backup);
+        let image_fw = firmware_string(image);
+        if radio_fw.is_empty() || radio_fw != image_fw {
+            return err(format!(
+                "firmware mismatch: radio {:?} != image {:?}. \
+                 Nothing was written. Backup kept at {}.",
+                radio_fw, image_fw, backup_path
+            ));
+        }
+        Ok(())
     }
 
     fn upload(&self, pipe: &mut dyn Transport, image: &[u8], progress: Progress) -> Result<()> {

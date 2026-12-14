@@ -4,7 +4,7 @@
 // middle, selected-channel inspector underneath, safety status strip
 // along the bottom. Not a CHIRP clone and not ferric's forge bench.
 //
-// Backend contract (src/main.rs `backend` mode, JSON lines):
+// Backend contract (src/main.rs `--radio <id> backend` mode, JSON lines):
 //   ports | check-port <path> | fix-access
 //   load <img> | save <img> <session.json>
 //   download <port> <img>
@@ -12,7 +12,12 @@
 //   upload-execute <port> <img> --confirm
 //   export-csv <img> <csv> | import-csv <img> <csv>
 // Session bootstrap: /tmp/toroid-data-<user>.json
-//   {engine,image,home,ports:[{path,accessible}],selected_port}
+//   {engine,radio,image,home,ports:[{path,accessible}],selected_port}
+// Radios: uv5r (Baofeng UV-5R, 128ch, 9600) and uvk5 (Xindalong /
+// Quansheng UV-K5 family, 200ch numbered 1-200, 38400). The backend
+// load result carries the driver's shape (counts, modes, powers,
+// inspector extras); the constants below only seed the blank grid
+// before any image is loaded.
 
 import QtQuick
 import QtQuick.Layouts
@@ -47,6 +52,16 @@ ShellRoot {
     readonly property string sessionPath: "/tmp/toroid-session-" + userName + ".json"
 
     property string homeDir: ""
+    property string radio: "uv5r"
+    property string radioName: "Baofeng UV-5R"
+    property int channelCount: 128
+    property int firstChannel: 0
+    property int baud: 9600
+    property int maxNameLen: 7
+    property var modes: ["FM", "NFM"]
+    property var powers: ["High", "Low"]
+    property bool hasSkip: true
+    property string variant: ""
     property string imagePath: ""
     property string firmware: ""
     property string ident: ""
@@ -69,6 +84,7 @@ ShellRoot {
     property string confirmLabel: "Confirm"
     property string confirmAction: ""
     property string pendingBackup: ""
+    property string pendingRadio: ""
 
     ListModel { id: channels }
 
@@ -88,22 +104,74 @@ ShellRoot {
             ports = data.ports || [];
             image = data.image || "";
             preselected = data.selected_port || "";
+            if (data.radio)
+                applyRadioDefaults(data.radio);
         } catch (e) {}
         if (preselected)
             selectedPort = preselected;
         else if (ports.length > 0)
             selectedPort = ports[0].path;
         recomputeAccess();
-        imageField.text = image || (homeDir + "/uv5r.img");
-        csvField.text = homeDir + "/uv5r.csv";
+        imageField.text = image || (homeDir + "/" + radio + ".img");
+        csvField.text = homeDir + "/" + radio + ".csv";
         blankGrid();
         refreshPorts(() => { if (image) loadImage(image); });
     }
 
+    // Blank-grid shape per radio, before an image is loaded. Once
+    // loaded, the backend's load result is authoritative.
+    function applyRadioDefaults(id) {
+        radio = id;
+        if (id === "uvk5") {
+            radioName = "Xindalong UV-K5 / Quansheng UV-K5";
+            channelCount = 200; firstChannel = 1; baud = 38400;
+            maxNameLen = 10; modes = ["FM", "NFM", "AM", "NAM"];
+            powers = ["High", "Med", "Low"]; hasSkip = false;
+        } else {
+            radioName = "Baofeng UV-5R";
+            channelCount = 128; firstChannel = 0; baud = 9600;
+            maxNameLen = 7; modes = ["FM", "NFM"];
+            powers = ["High", "Low"]; hasSkip = true;
+        }
+        variant = "";
+    }
+
+    function switchRadio(id) {
+        if (id === radio || busy)
+            return;
+        if (dirty) {
+            pendingRadio = id;
+            askConfirm("Discard unsaved edits?",
+                "Switching radios throws away the grid's unsaved changes.",
+                "Discard and switch", "switch-radio");
+            return;
+        }
+        doSwitchRadio(id);
+    }
+
+    function doSwitchRadio(id) {
+        const oldDefault = homeDir + "/" + radio + ".img";
+        const oldCsv = homeDir + "/" + radio + ".csv";
+        applyRadioDefaults(id);
+        loaded = false;
+        dirty = false;
+        firmware = "";
+        ident = "";
+        problems = [];
+        selected = 0;
+        if (imageField.text === oldDefault)
+            imageField.text = homeDir + "/" + radio + ".img";
+        if (csvField.text === oldCsv)
+            csvField.text = homeDir + "/" + radio + ".csv";
+        blankGrid();
+        setStatus(radioName + " selected (" + channelCount + " channels, " +
+                  baud + " baud). Open an image, or download one from the radio.");
+    }
+
     function blankGrid() {
         channels.clear();
-        for (let i = 0; i < 128; i++)
-            channels.append(emptyChannel(i));
+        for (let i = 0; i < channelCount; i++)
+            channels.append(emptyChannel(firstChannel + i));
     }
 
     function emptyChannel(n) {
@@ -112,7 +180,9 @@ ShellRoot {
             offset: "0.000000", tmode: "", rtone: "88.5", ctone: "88.5",
             dtcs: 23, rx_dtcs: 23, polarity: "NN", cross: "Tone->Tone",
             power: "High", mode: "FM", skip: false, bcl: false,
-            pttid: 0, scode: 1
+            pttid: 0, scode: 1, scanlists: 0, frev: false,
+            dtmf_decode: false, scrambler: 0,
+            step: root.radio === "uvk5" ? "12.50" : "5.00"
         };
     }
 
@@ -183,7 +253,7 @@ ShellRoot {
             return;
         busy = true;
         const proc = backendRunner.createObject(root, {
-            command: [engineBin, "backend"].concat(args),
+            command: [engineBin, "--radio", radio, "backend"].concat(args),
             done: done || null
         });
         proc.running = true;
@@ -238,7 +308,7 @@ ShellRoot {
                 if (!selectedPort && ports.length > 0)
                     selectedPort = ports[0].path;
                 if (ports.length === 0 && !loaded && !selectedPort)
-                    setStatus("No serial cable detected. Plug in the UV-5R cable, then Refresh. You can still open and edit an image file.");
+                    setStatus("No serial cable detected. Plug in the " + radioName + " cable, then Refresh. You can still open and edit an image file.");
             }
             checkSelectedPort(done);
         });
@@ -269,6 +339,17 @@ ShellRoot {
     function applyLoaded(result) {
         imagePath = result.path;
         imageField.text = result.path;
+        if (result.radio)
+            radio = result.radio;
+        radioName = result.radio_name || radioName;
+        channelCount = result.channel_count || channelCount;
+        firstChannel = result.first_channel || 0;
+        baud = result.baud || baud;
+        maxNameLen = result.max_name_len || maxNameLen;
+        modes = result.modes || modes;
+        powers = result.powers || powers;
+        hasSkip = result.has_skip !== undefined ? result.has_skip : hasSkip;
+        variant = result.variant || "";
         firmware = result.firmware || "";
         ident = result.ident || "";
         problems = result.problems || [];
@@ -285,7 +366,8 @@ ShellRoot {
         }
         const live = result.channels.filter(c => !c.empty).length;
         let msg = "Loaded " + result.path + " — " + live + " channels, firmware " +
-                  (firmware || "?") + ".";
+                  (firmware || "?") +
+                  (variant ? " (" + variant + ")" : "") + ".";
         if (problems.length > 0)
             msg += "  ⚠ " + problems.join("  ⚠ ");
         setStatus(msg);
@@ -311,7 +393,9 @@ ShellRoot {
                 rtone: c.rtone, ctone: c.ctone, dtcs: c.dtcs,
                 rx_dtcs: c.rx_dtcs, polarity: c.polarity, cross: c.cross,
                 power: c.power, mode: c.mode, skip: c.skip, bcl: c.bcl,
-                pttid: c.pttid, scode: c.scode
+                pttid: c.pttid, scode: c.scode, scanlists: c.scanlists,
+                frev: c.frev, dtmf_decode: c.dtmf_decode,
+                scrambler: c.scrambler, step: c.step
             });
         }
         return JSON.stringify({ channels: rows });
@@ -373,16 +457,16 @@ ShellRoot {
                 }
             });
         } else if (action === "upload-prepare") {
-            setStatus("Backing up the radio's current image and verifying ident + firmware …");
+            setStatus("Backing up the radio's current image and verifying identity + firmware …");
             runBackend(["upload-prepare", selectedPort, imagePath], (code, result) => {
                 if (result && result.ok) {
                     pendingBackup = result.backup;
                     askConfirm(
                         "Backup taken — ready to write",
                         "Backup saved to:\n" + result.backup +
-                        "\n\nIdent and firmware (" + result.firmware +
+                        "\n\nIdentity and firmware (" + result.firmware +
                         ") match this image. Nothing has been written yet.\n\n" +
-                        "Power-cycle the radio now (off, then on, volume up, quiet channel), then upload.",
+                        (root.radio === "uvk5" ? "Power-cycle the radio now (off, then on, volume up, quiet channel), then upload. The radio resets itself when the upload finishes." : "Power-cycle the radio now (off, then on, volume up, quiet channel), then upload."),
                         "Upload to radio", "upload-execute");
                 } else {
                     backendError(result, "backup/verify failed — nothing was written");
@@ -399,6 +483,8 @@ ShellRoot {
                         backendError(result, "upload failed");
                     }
                 });
+        } else if (action === "switch-radio") {
+            doSwitchRadio(pendingRadio);
         } else if (action === "noop") {
             // Informational dialog (e.g. manual fix commands).
         } else if (action === "open-discard") {
@@ -558,7 +644,7 @@ ShellRoot {
                                 font.bold: true
                             }
                             Text {
-                                text: "radio bench · v0.1.1"
+                                text: "radio bench · v0.2.0-dev"
                                 color: textMuted
                                 font.family: mono
                                 font.pixelSize: 11
@@ -567,32 +653,44 @@ ShellRoot {
                     }
 
                     SectionLabel { text: "RADIO" }
-                    Rectangle {
+                    RowLayout {
                         Layout.fillWidth: true
-                        height: 40
-                        radius: 8
-                        color: card
-                        border.color: copperDim
-                        border.width: 1
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            Text {
-                                text: "Baofeng UV-5R"
-                                color: textMain
-                                font.family: sans
-                                font.pixelSize: 14
-                                font.bold: true
-                            }
-                            Item { Layout.fillWidth: true }
-                            Text {
-                                text: "9600 8N1"
-                                color: textFaint
-                                font.family: mono
-                                font.pixelSize: 11
+                        spacing: 8
+                        Repeater {
+                            model: [["uv5r", "UV-5R"], ["uvk5", "UV-K5"]]
+                            Rectangle {
+                                Layout.fillWidth: true
+                                height: 36
+                                radius: 8
+                                color: modelData[0] === root.radio ? copperDim : card
+                                border.color: modelData[0] === root.radio ? copper : hairline
+                                border.width: 1
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: modelData[1]
+                                    color: textMain
+                                    font.family: sans
+                                    font.pixelSize: 14
+                                    font.bold: modelData[0] === root.radio
+                                }
+                                MouseArea {
+                                    anchors.fill: parent
+                                    cursorShape: Qt.PointingHandCursor
+                                    onClicked: root.switchRadio(modelData[0])
+                                }
                             }
                         }
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: root.radioName + " · " + root.channelCount +
+                              " ch · " + root.baud + " 8N1" +
+                              (root.variant ? " · " + root.variant : "")
+                        wrapMode: Text.WordWrap
+                        color: textFaint
+                        font.family: mono
+                        font.pixelSize: 11
+                        lineHeight: 1.25
                     }
 
                     SectionLabel { text: "SERIAL PORT" }
@@ -708,7 +806,7 @@ ShellRoot {
                     Field {
                         id: imageField
                         Layout.fillWidth: true
-                        placeholder: "~/uv5r.img"
+                        placeholder: "~/radio.img"
                     }
                     RailButton {
                         Layout.fillWidth: true
@@ -729,7 +827,9 @@ ShellRoot {
                         enabledBtn: root.selectedPort !== ""
                         onClicked: root.askConfirm(
                             "Download from radio?",
-                            "Radio off → cable firmly in mic/spkr jack → radio on, volume up, quiet channel.\n\n" +
+                            (root.radio === "uvk5"
+                                ? "UV-K5 family: radio ON first, then cable firmly in mic/spkr jack, volume up, quiet channel. (It may not work if you turn the radio on with the cable already attached.)\n\n"
+                                : "Radio off → cable firmly in mic/spkr jack → radio on, volume up, quiet channel.\n\n") +
                             "This writes the radio's memory to:\n" + imageField.text.trim() +
                             "\n(replacing that file if it exists). The radio itself is only read.",
                             "Download", "download")
@@ -749,7 +849,7 @@ ShellRoot {
                         onClicked: root.askConfirm(
                             "Upload to radio?",
                             "toroid will first download the radio's current image to a timestamped backup " +
-                            "and verify ident + firmware match this image. If anything mismatches, it aborts " +
+                            "and verify the radio's identity + firmware match this image. If anything mismatches, it aborts " +
                             "and writes nothing.\n\nSave first if the grid changed — upload sends the file on disk.",
                             "Back up and verify", "upload-prepare")
                     }
@@ -766,7 +866,7 @@ ShellRoot {
                     Field {
                         id: csvField
                         Layout.fillWidth: true
-                        placeholder: "~/uv5r.csv"
+                        placeholder: "~/radio.csv"
                     }
                     RowLayout {
                         Layout.fillWidth: true
@@ -857,7 +957,7 @@ ShellRoot {
                         }
                         Text {
                             text: root.loaded
-                                ? "128 channels · click a cell to edit · clear the frequency to empty a channel"
+                                ? root.channelCount + " channels · click a cell to edit · clear the frequency to empty a channel"
                                 : "Open an .img or download from the radio to start editing."
                             color: textMuted
                             font.family: sans
@@ -918,7 +1018,7 @@ ShellRoot {
                                 ["#", 34], ["NAME", 88], ["FREQUENCY MHz", 122],
                                 ["DUP", 52], ["OFFSET MHz", 104], ["TONE", 64],
                                 ["TONE VALUE", 96], ["POWER", 62], ["MODE", 52],
-                                ["SKIP", 44]
+                                [root.hasSkip ? "SKIP" : "SCAN", 44]
                             ]
                             Text {
                                 Layout.preferredWidth: modelData[1]
@@ -1003,9 +1103,10 @@ ShellRoot {
                             CellInput {
                                 Layout.preferredWidth: 88
                                 text: name
-                                maxLen: 7
-                                upper: true
-                                onEdited: (v) => root.setField(index, "name", v.toUpperCase())
+                                maxLen: root.maxNameLen
+                                upper: root.radio === "uv5r"
+                                onEdited: (v) => root.setField(index, "name",
+                                    root.radio === "uv5r" ? v.toUpperCase() : v)
                                 onFocused: root.selected = index
                             }
                             CellInput {
@@ -1021,7 +1122,9 @@ ShellRoot {
                                 onClicked: {
                                     root.selected = index;
                                     root.cycle(index, "duplex",
-                                        ["", "-", "+", "split", "off"]);
+                                        root.radio === "uvk5"
+                                            ? ["", "-", "+", "off"]
+                                            : ["", "-", "+", "split", "off"]);
                                 }
                             }
                             CellInput {
@@ -1051,7 +1154,7 @@ ShellRoot {
                                 text: power
                                 onClicked: {
                                     root.selected = index;
-                                    root.cycle(index, "power", ["High", "Low"]);
+                                    root.cycle(index, "power", root.powers);
                                 }
                             }
                             CycleCell {
@@ -1059,15 +1162,21 @@ ShellRoot {
                                 text: mode
                                 onClicked: {
                                     root.selected = index;
-                                    root.cycle(index, "mode", ["FM", "NFM"]);
+                                    root.cycle(index, "mode", root.modes);
                                 }
                             }
                             CycleCell {
                                 Layout.preferredWidth: 44
-                                text: skip ? "S" : "·"
+                                text: root.hasSkip
+                                    ? (skip ? "S" : "·")
+                                    : ["·", "1", "2", "1+2"][scanlists]
                                 onClicked: {
                                     root.selected = index;
-                                    root.setField(index, "skip", !skip);
+                                    if (root.hasSkip)
+                                        root.setField(index, "skip", !skip);
+                                    else
+                                        root.setField(index, "scanlists",
+                                            (scanlists + 1) % 4);
                                 }
                             }
                             Item { Layout.fillWidth: true }
@@ -1170,7 +1279,7 @@ ShellRoot {
                                      "->Tone", "->DTCS", "DTCS->", "DTCS->DTCS"])
                             }
                             InspectorCycle {
-                                label: "BCL"
+                                label: root.radio === "uvk5" ? "BCLO" : "BCL"
                                 value: root.channelAt(root.selected).bcl ? "on" : "off"
                                 onClicked: root.setField(root.selected, "bcl",
                                     !root.channelAt(root.selected).bcl)
@@ -1182,6 +1291,7 @@ ShellRoot {
                                     (root.channelAt(root.selected).pttid + 1) % 4)
                             }
                             InspectorField {
+                                visible: root.radio === "uv5r"
                                 label: "PTT CODE"
                                 value: String(root.channelAt(root.selected).scode)
                                 onEdited: (v) => {
@@ -1190,6 +1300,42 @@ ShellRoot {
                                         root.setField(root.selected, "scode",
                                             Math.max(1, Math.min(15, code)));
                                 }
+                            }
+                            InspectorCycle {
+                                visible: root.radio === "uvk5"
+                                label: "SCAN LISTS"
+                                value: ["None", "1", "2", "1+2"][root.channelAt(root.selected).scanlists]
+                                onClicked: root.setField(root.selected, "scanlists",
+                                    (root.channelAt(root.selected).scanlists + 1) % 4)
+                            }
+                            InspectorCycle {
+                                visible: root.radio === "uvk5"
+                                label: "STEP kHz"
+                                value: root.channelAt(root.selected).step
+                                onClicked: root.cycle(root.selected, "step",
+                                    ["2.50", "5.00", "6.25", "10.00", "12.50", "25.00"])
+                            }
+                            InspectorCycle {
+                                visible: root.radio === "uvk5"
+                                label: "SCRAMBLER"
+                                value: root.channelAt(root.selected).scrambler === 0
+                                    ? "off" : String(root.channelAt(root.selected).scrambler)
+                                onClicked: root.setField(root.selected, "scrambler",
+                                    (root.channelAt(root.selected).scrambler + 1) % 11)
+                            }
+                            InspectorCycle {
+                                visible: root.radio === "uvk5"
+                                label: "FREQ REV"
+                                value: root.channelAt(root.selected).frev ? "on" : "off"
+                                onClicked: root.setField(root.selected, "frev",
+                                    !root.channelAt(root.selected).frev)
+                            }
+                            InspectorCycle {
+                                visible: root.radio === "uvk5"
+                                label: "DTMF DEC"
+                                value: root.channelAt(root.selected).dtmf_decode ? "on" : "off"
+                                onClicked: root.setField(root.selected, "dtmf_decode",
+                                    !root.channelAt(root.selected).dtmf_decode)
                             }
                             Item { Layout.fillWidth: true }
                         }

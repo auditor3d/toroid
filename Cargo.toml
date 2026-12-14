@@ -1,11 +1,11 @@
 [package]
 name = "toroid"
-version = "0.1.1"
+version = "0.2.0-dev"
 edition = "2021"
 authors = ["Jon Graeter"]
-description = "Radio programming bench for the Baofeng UV-5R (and friends), in Rust"
+description = "Radio programming bench for the Baofeng UV-5R and Xindalong/Quansheng UV-K5 family, in Rust"
 license = "GPL-3.0-or-later"
-keywords = ["ham-radio", "baofeng", "uv-5r", "chirp", "radio-programming"]
+keywords = ["ham-radio", "baofeng", "uv-5r", "uv-k5", "chirp", "radio-programming"]
 categories = ["command-line-utilities"]
 repository = "https://github.com/auditor3d/toroid"
 
@@ -13,8 +13,8 @@ repository = "https://github.com/auditor3d/toroid"
 # time are handled in-tree so the build needs no network access beyond
 # the Rust toolchain itself.
 #
-# GPL-3.0-or-later (not MIT like ferric) because the UV-5R driver is a
-# port of CHIRP's uv5r.py. See NOTICE.
+# GPL-3.0-or-later (not MIT like ferric) because the drivers are
+# ports of CHIRP's uv5r.py / uvk5.py. See NOTICE.
 
 [profile.release]
 opt-level = 2

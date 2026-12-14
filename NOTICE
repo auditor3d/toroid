@@ -17,17 +17,26 @@ CHIRP is Copyright (C) Dan Smith <dsmith@danplanet.com> and the
 CHIRP contributors, licensed GPL-3.0-or-later:
 https://github.com/kk7ds/chirp / https://chirpmyradio.com
 
-Specifically, v0.1 ports:
+Specifically:
   - chirp/drivers/uv5r.py (Baofeng UV-5R memory map, channel codec,
     clone protocol, and its safety checks; original driver
-    Copyright 2012 Dan Smith)
+    Copyright 2012 Dan Smith) — ported in v0.1
+  - chirp/drivers/uvk5.py (Quansheng UV-K5/K1 memory map, channel
+    codec, XOR-obfuscated clone protocol with CRC16-XMODEM, and
+    the stock / OSFW / UV-K1 / restricted-firmware variant rules;
+    original driver Copyright 2023 Jacek Lipkowski
+    <sq5bpf@lipkowski.org>, UV-K1 support Copyright 2025 Thibaut
+    Berg, based on template.py Copyright 2012 Dan Smith) — ported
+    in v0.2-dev. The Xindalong UV-K5 is a Quansheng UV-K5 clone;
+    CHIRP has no separate Xindalong driver.
   - chirp/chirp_common.py (channel model, tone/DTCS tables, CSV
-    column format)
+    column format, .img metadata trailer format)
   - chirp/drivers/generic_csv.py (CSV import/export behavior)
 
-The test fixture tests/fixtures/Baofeng_UV-5R.img is CHIRP's own
-test image (tests/images/Baofeng_UV-5R.img in the CHIRP tree),
-redistributed under the GPL for driver testing.
+The test fixtures tests/fixtures/Baofeng_UV-5R.img and
+tests/fixtures/Quansheng_UV-K5.img are CHIRP's own test images
+(tests/images/ in the CHIRP tree), redistributed under the GPL
+for driver testing.
 
 The user interface, application architecture, serial layer, and
 safety model (backup-before-upload with ident/firmware verification)

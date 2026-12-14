@@ -102,7 +102,7 @@ fn csv_round_trip() {
     let channels: Vec<Channel> = (0..128)
         .map(|n| d.get_channel(FIXTURE, n).unwrap())
         .collect();
-    let text = export_csv(&channels);
+    let text = export_csv(&channels, &|p| d.power_watts(p));
     assert!(text.starts_with(&CSV_HEADER.join(",")));
     let imported = import_csv(&text).unwrap();
     let live: Vec<&Channel> = channels.iter().filter(|c| !c.empty).collect();

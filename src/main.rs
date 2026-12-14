@@ -15,14 +15,46 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use toroid::channel::{format_freq, format_tone, parse_freq, parse_tone, Channel, Duplex, Mode, Power, ToneMode};
-use toroid::drivers::uv5r::{firmware_string, Uv5r};
-use toroid::drivers::Driver;
+use toroid::drivers::uvk5::{classify_firmware, Variant};
+use toroid::drivers::{driver_by_id, make_metadata_trailer, Driver};
 use toroid::json::Json;
 use toroid::access::{self, PortInfo};
 use toroid::{csv, serial, Result, NAME, VERSION};
 
-fn driver() -> Uv5r {
-    Uv5r::default()
+fn driver_for(id: &str) -> Result<Box<dyn Driver>> {
+    driver_by_id(id).ok_or_else(|| {
+        format!(
+            "unknown radio {:?} (known: uv5r = Baofeng UV-5R, uvk5 = Xindalong / Quansheng UV-K5 family)",
+            id
+        )
+    })
+}
+
+/// Pull `--radio <id>` / `--radio=<id>` out of an argument list.
+/// Default: $TOROID_RADIO, else uv5r (the v0.1 radio).
+fn extract_radio(args: &[String]) -> Result<(String, Vec<String>)> {
+    let mut radio = std::env::var("TOROID_RADIO").unwrap_or_else(|_| "uv5r".to_string());
+    let mut rest = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        if a == "--radio" {
+            radio = args
+                .get(i + 1)
+                .cloned()
+                .ok_or("--radio needs a value (uv5r or uvk5)")?;
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--radio=") {
+            radio = v.to_string();
+            i += 1;
+        } else {
+            rest.push(a.clone());
+            i += 1;
+        }
+    }
+    // Validate now so a typo fails before anything opens a port.
+    driver_for(&radio)?;
+    Ok((radio, rest))
 }
 
 fn main() -> ExitCode {
@@ -46,10 +78,14 @@ fn main() -> ExitCode {
 }
 
 const HELP: &str = "\
-toroid 0.1.1 — radio programming bench (Baofeng UV-5R)
+toroid 0.2.0-dev — radio programming bench
+  (Baofeng UV-5R; Xindalong / Quansheng UV-K5 family, new)
 
 Usage:
-  toroid [image.img]                 open the GUI (optionally on an image)
+  toroid [--radio uv5r|uvk5] [image.img]
+                                     open the GUI (optionally on an image)
+  --radio uv5r|uvk5                  select driver for any command
+                                     (default uv5r, or $TOROID_RADIO)
   toroid ports                       list serial ports + accessibility
   toroid fix-access                  one-time cable-access fix (udev rule
                                      via one password prompt; no group,
@@ -72,12 +108,18 @@ Keep that backup; it is your undo.
 
 Radio prep (CHIRP's prompts, they matter): radio off, cable firmly
 in the mic/spkr jack, radio on with volume up, tuned to a quiet
-channel.
+channel. UV-K5 family: turn the radio on BEFORE connecting the
+cable; it talks at 38400 baud and reports its firmware on hello.
+Stock/OSFW/UV-K1 firmware can upload; unsupported custom firmware
+(egzumer, losehu, ...) is download-only, exactly as in CHIRP.
 ";
 
-fn run(args: &[String]) -> Result<()> {
+fn run(raw_args: &[String]) -> Result<()> {
+    let (radio, args) = extract_radio(raw_args)?;
+    let args = &args[..];
+    let drv = driver_for(&radio)?;
     match args.first().map(|s| s.as_str()) {
-        None => gui(None),
+        None => gui(None, &radio),
         Some("--help") | Some("-h") | Some("help") => {
             print!("{}", HELP);
             Ok(())
@@ -117,16 +159,24 @@ fn run(args: &[String]) -> Result<()> {
                     file
                 ));
             }
-            let image = download_image(&port, &mut cli_progress)?;
+            let image = download_image(&*drv, &port, &mut cli_progress)?;
             std::fs::write(&file, &image)
                 .map_err(|e| format!("cannot write {}: {}", file, e))?;
+            let fw = drv.image_firmware(&image);
             println!(
-                "downloaded {} bytes from {} to {} (firmware {})",
+                "downloaded {} bytes from {} to {} ({} firmware {})",
                 image.len(),
                 port,
                 file,
-                firmware_string(&image)
+                drv.display_name(),
+                if fw.is_empty() { "?".to_string() } else { fw.clone() }
             );
+            if drv.id() == "uvk5" && classify_firmware(&fw) == Variant::Restricted {
+                println!(
+                    "note: firmware {:?} is unsupported custom firmware — this image is download-only / read-only (CHIRP refuses edits and upload for it too).",
+                    fw
+                );
+            }
             Ok(())
         }
         Some("upload") => {
@@ -139,7 +189,7 @@ fn run(args: &[String]) -> Result<()> {
                 );
             }
             let image = read_image(&file)?;
-            let backup = upload_prepare(&port, &file, &image, &mut cli_progress)?;
+            let backup = upload_prepare(&*drv, &port, &file, &image, &mut cli_progress)?;
             println!("backup saved: {}", backup.display());
             println!("ident + firmware verified against the radio.");
             if !args.iter().any(|a| a == "--no-pause") {
@@ -147,24 +197,28 @@ fn run(args: &[String]) -> Result<()> {
                 let mut line = String::new();
                 let _ = std::io::stdin().lock().read_line(&mut line);
             }
-            upload_execute(&port, &image, &mut cli_progress)?;
+            upload_execute(&*drv, &port, &image, &mut cli_progress)?;
             println!("upload complete. Power-cycle the radio to use the new channels.");
-            println!("undo, if ever needed: {} upload {} {} --confirm", NAME, port, backup.display());
+            println!(
+                "undo, if ever needed: {} --radio {} upload {} {} --confirm",
+                NAME,
+                drv.id(),
+                port,
+                backup.display()
+            );
             Ok(())
         }
         Some("list") => {
             let file = one_arg(args, "list <file.img> [--all]")?;
             let image = read_image(&file)?;
-            let drv = driver();
             println!(
-                "{} {} image, {} bytes, firmware {}",
-                drv.vendor(),
-                drv.model(),
+                "{} image, {} bytes, firmware {}",
+                drv.display_name(),
                 image.len(),
-                firmware_string(&image)
+                drv.image_firmware(&image)
             );
             let all = args.iter().any(|a| a == "--all");
-            for n in 0..drv.channel_count() {
+            for n in drv.first_channel()..drv.first_channel() + drv.channel_count() {
                 let ch = drv.get_channel(&image, n)?;
                 if ch.empty && !all {
                     continue;
@@ -176,17 +230,23 @@ fn run(args: &[String]) -> Result<()> {
         Some("show") => {
             let (file, chan) = two_args(args, "show <file.img> <channel>")?;
             let image = read_image(&file)?;
-            let n: usize = chan.parse().map_err(|_| "channel must be a number 0-127".to_string())?;
-            let ch = driver().get_channel(&image, n)?;
+            let n: usize = chan.parse().map_err(|_| {
+                format!(
+                    "channel must be a number {}-{}",
+                    drv.first_channel(),
+                    drv.first_channel() + drv.channel_count() - 1
+                )
+            })?;
+            let ch = drv.get_channel(&image, n)?;
             println!("{}", format_channel(&ch));
             Ok(())
         }
         Some("validate") => {
             let file = one_arg(args, "validate <file.img>")?;
             let image = read_image(&file)?;
-            let problems = driver().validate_image(&image);
+            let problems = drv.validate_image(&image);
             if problems.is_empty() {
-                println!("{}: OK ({} bytes, firmware {})", file, image.len(), firmware_string(&image));
+                println!("{}: OK ({} bytes, firmware {})", file, image.len(), drv.image_firmware(&image));
                 Ok(())
             } else {
                 for p in &problems {
@@ -198,8 +258,8 @@ fn run(args: &[String]) -> Result<()> {
         Some("export-csv") => {
             let file = one_arg(args, "export-csv <file.img> [out.csv]")?;
             let image = read_image(&file)?;
-            let channels = all_channels(&image)?;
-            let text = csv::export_csv(&channels);
+            let channels = all_channels(&*drv, &image)?;
+            let text = csv::export_csv(&channels, &|p| drv.power_watts(p));
             match args.get(2) {
                 Some(out) if out != "-" => {
                     std::fs::write(out, text).map_err(|e| format!("cannot write {}: {}", out, e))?;
@@ -212,12 +272,12 @@ fn run(args: &[String]) -> Result<()> {
         Some("import-csv") => {
             let (file, csv_file) = two_args(args, "import-csv <file.img> <in.csv> [--clear]")?;
             let clear = args.iter().any(|a| a == "--clear");
-            let n = import_csv_into(&file, &csv_file, clear)?;
+            let n = import_csv_into(&*drv, &file, &csv_file, clear)?;
             println!("imported {} channel(s) into {}", n, file);
             Ok(())
         }
-        Some("backend") => backend(&args[1..]),
-        Some(path) if path.ends_with(".img") => gui(Some(path.to_string())),
+        Some("backend") => backend(&radio, &args[1..]),
+        Some(path) if path.ends_with(".img") => gui(Some(path.to_string()), &radio),
         Some(other) => toroid::err(format!("unknown command {:?}\n\n{}", other, HELP)),
     }
 }
@@ -239,9 +299,8 @@ fn read_image(file: &str) -> Result<Vec<u8>> {
     std::fs::read(file).map_err(|e| format!("cannot read {}: {}", file, e))
 }
 
-fn all_channels(image: &[u8]) -> Result<Vec<Channel>> {
-    let drv = driver();
-    (0..drv.channel_count())
+fn all_channels(drv: &dyn Driver, image: &[u8]) -> Result<Vec<Channel>> {
+    (drv.first_channel()..drv.first_channel() + drv.channel_count())
         .map(|n| drv.get_channel(image, n))
         .collect()
 }
@@ -264,8 +323,14 @@ fn format_channel(ch: &Channel) -> String {
         ToneMode::Dtcs => format!(" DTCS {:03} {}", ch.dtcs, ch.dtcs_polarity),
         ToneMode::Cross => format!(" Cross {}", ch.cross_mode),
     };
+    let scan = match ch.scanlists {
+        1 => " scan1",
+        2 => " scan2",
+        3 => " scan1+2",
+        _ => "",
+    };
     format!(
-        "{:3}  {:>10}  {:<7}{}{}  {} {}{}",
+        "{:3}  {:>10}  {:<10}{}{}  {} {}{}{}",
         ch.number,
         format_freq(ch.freq_hz),
         ch.name,
@@ -273,7 +338,8 @@ fn format_channel(ch: &Channel) -> String {
         tone,
         ch.power.as_str(),
         ch.mode.as_str(),
-        if ch.skip { " skip" } else { "" }
+        if ch.skip { " skip" } else { "" },
+        scan
     )
 }
 
@@ -335,62 +401,56 @@ fn ports_json(ports: &[PortInfo]) -> Json {
 }
 
 fn download_image(
+    drv: &dyn Driver,
     port: &str,
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<Vec<u8>> {
-    let drv = driver();
     let mut pipe = serial::SerialPort::open(port, drv.baud_rate())?;
-    drv.download(&mut pipe, progress)
+    let (mut image, firmware) = drv.download_with_firmware(&mut pipe, progress)?;
+    if !firmware.is_empty() {
+        // UV-K5 family: the firmware string exists only in the
+        // hello reply, so record it in the CHIRP metadata trailer
+        // (as CHIRP does) — a later upload verifies against it.
+        let variant = classify_firmware(&firmware);
+        let model = if variant == Variant::UvK1 { "UV-K1" } else { "UV-K5" };
+        image.extend_from_slice(&make_metadata_trailer(&[
+            ("uvk5_firmware", &firmware),
+            ("rclass", variant.rclass()),
+            ("vendor", "Quansheng"),
+            ("model", model),
+            ("variant", variant.variant_tag()),
+        ]));
+    }
+    Ok(image)
 }
 
 /// Phase 1 of upload: download the radio's current image to a
-/// timestamped backup and verify ident + firmware match the image
-/// we are about to write. Writes nothing to the radio.
+/// timestamped backup and verify it belongs with the image we are
+/// about to write (driver-specific identity check). Writes nothing
+/// to the radio.
 fn upload_prepare(
+    drv: &dyn Driver,
     port: &str,
     image_path: &str,
     image: &[u8],
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<PathBuf> {
-    if image.len() < toroid::drivers::uv5r::MAIN_END {
-        return toroid::err("image is too short to upload");
-    }
-    let backup_image = download_image(port, progress)?;
+    let backup_image = download_image(drv, port, progress)?;
     let backup_path = backup_path_for(image_path);
     std::fs::write(&backup_path, &backup_image)
         .map_err(|e| format!("cannot write backup {}: {}", backup_path.display(), e))?;
-
-    if backup_image[0..8] != image[0..8] {
-        return toroid::err(format!(
-            "ident mismatch: radio ident {:02x?} != image ident {:02x?}. \
-             Nothing was written. Backup kept at {}. \
-             Download from this radio, edit that image, and upload it back.",
-            &backup_image[0..8],
-            &image[0..8],
-            backup_path.display()
-        ));
-    }
-    let radio_fw = firmware_string(&backup_image);
-    let image_fw = firmware_string(image);
-    if radio_fw.is_empty() || radio_fw != image_fw {
-        return toroid::err(format!(
-            "firmware mismatch: radio {:?} != image {:?}. \
-             Nothing was written. Backup kept at {}.",
-            radio_fw,
-            image_fw,
-            backup_path.display()
-        ));
-    }
+    drv.verify_backup(image, &backup_image, &backup_path.display().to_string())?;
     Ok(backup_path)
 }
 
-/// Phase 2 of upload: the driver re-runs CHIRP's checks, then writes.
+/// Phase 2 of upload: the driver re-runs its identity checks
+/// against the radio that answers, then writes.
 fn upload_execute(
+    drv: &dyn Driver,
     port: &str,
     image: &[u8],
     progress: &mut dyn FnMut(usize, usize, &str),
 ) -> Result<()> {
-    let drv = driver();
     let mut pipe = serial::SerialPort::open(port, drv.baud_rate())?;
     drv.upload(&mut pipe, image, progress)
 }
@@ -400,7 +460,7 @@ fn backup_path_for(image_path: &str) -> PathBuf {
     let stem = path
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "uv5r".to_string());
+        .unwrap_or_else(|| "radio".to_string());
     let dir = path.parent().unwrap_or_else(|| Path::new("."));
     dir.join(format!("{}.backup-{}.img", stem, timestamp()))
 }
@@ -431,28 +491,32 @@ fn timestamp() -> String {
     )
 }
 
-fn import_csv_into(image_path: &str, csv_path: &str, clear: bool) -> Result<usize> {
+fn import_csv_into(drv: &dyn Driver, image_path: &str, csv_path: &str, clear: bool) -> Result<usize> {
     let mut image = read_image(image_path)?;
     let text = std::fs::read_to_string(csv_path)
         .map_err(|e| format!("cannot read {}: {}", csv_path, e))?;
     let channels = csv::import_csv(&text)?;
-    let drv = driver();
     // Apply to a copy first: a bad row must not half-write the image.
     let mut next = image.clone();
     if clear {
-        for n in 0..drv.channel_count() {
+        for n in drv.first_channel()..drv.first_channel() + drv.channel_count() {
             drv.set_channel(&mut next, &Channel::empty(n))?;
         }
     }
     for ch in &channels {
-        // Preserve UV-5R extras (BCL/PTT-ID) from the existing channel
-        // when CSV replaces it, since CSV cannot express them.
+        // Preserve channel extras (BCL/PTT-ID/scan lists/...) from
+        // the existing channel when CSV replaces it, since CSV
+        // cannot express them.
         let mut merged = ch.clone();
         if let Ok(existing) = drv.get_channel(&next, ch.number) {
             if !existing.empty {
                 merged.bcl = existing.bcl;
                 merged.pttid = existing.pttid;
                 merged.scode = existing.scode;
+                merged.scanlists = existing.scanlists;
+                merged.frev = existing.frev;
+                merged.dtmf_decode = existing.dtmf_decode;
+                merged.scrambler = existing.scrambler;
             }
         }
         drv.set_channel(&mut next, &merged)?;
@@ -484,9 +548,16 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
 //   backend import-csv <image> <csv>
 // Progress events are JSON lines; the last line is the result.
 
-fn backend(args: &[String]) -> Result<()> {
+fn backend(radio: &str, args: &[String]) -> Result<()> {
+    // The GUI passes --radio before the backend command via the
+    // top-level flag; accept it here too for robustness.
+    let (radio, args) = match extract_radio(args) {
+        Ok((r, rest)) if rest.len() != args.len() => (r, rest),
+        _ => (radio.to_string(), args.to_vec()),
+    };
+    let drv = driver_for(&radio)?;
     let cmd = args.first().map(|s| s.as_str()).unwrap_or("");
-    let result = backend_inner(cmd, &args[1..]);
+    let result = backend_inner(&*drv, cmd, &args[1..]);
     match result {
         Ok(json) => {
             println!("{}", json.serialize());
@@ -526,7 +597,7 @@ fn ok_obj(extra: Vec<(String, Json)>) -> Json {
     Json::Obj(pairs)
 }
 
-fn backend_inner(cmd: &str, args: &[String]) -> Result<Json> {
+fn backend_inner(drv: &dyn Driver, cmd: &str, args: &[String]) -> Result<Json> {
     match cmd {
         "ports" => Ok(ok_obj(vec![(
             "ports".into(),
@@ -558,16 +629,16 @@ fn backend_inner(cmd: &str, args: &[String]) -> Result<Json> {
         "load" => {
             let file = args.first().ok_or("backend load <image>")?;
             let image = read_image(file)?;
-            load_json(file, &image)
+            load_json(drv, file, &image)
         }
         "save" => {
             let (file, session) = match (args.first(), args.get(1)) {
                 (Some(a), Some(b)) => (a, b),
                 _ => return toroid::err("backend save <image> <session.json>"),
             };
-            let changed = save_session(file, session)?;
+            let changed = save_session(drv, file, session)?;
             let image = read_image(file)?;
-            let mut json = load_json(file, &image)?;
+            let mut json = load_json(drv, file, &image)?;
             if let Json::Obj(pairs) = &mut json {
                 pairs.push(("changed".into(), Json::Num(changed as f64)));
             }
@@ -578,10 +649,10 @@ fn backend_inner(cmd: &str, args: &[String]) -> Result<Json> {
                 (Some(a), Some(b)) => (a, b),
                 _ => return toroid::err("backend download <port> <image>"),
             };
-            let image = download_image(port, &mut json_progress)?;
+            let image = download_image(drv, port, &mut json_progress)?;
             std::fs::write(file, &image)
                 .map_err(|e| format!("cannot write {}: {}", file, e))?;
-            load_json(file, &image)
+            load_json(drv, file, &image)
         }
         "upload-prepare" => {
             let (port, file) = match (args.first(), args.get(1)) {
@@ -589,10 +660,10 @@ fn backend_inner(cmd: &str, args: &[String]) -> Result<Json> {
                 _ => return toroid::err("backend upload-prepare <port> <image>"),
             };
             let image = read_image(file)?;
-            let backup = upload_prepare(port, file, &image, &mut json_progress)?;
+            let backup = upload_prepare(drv, port, file, &image, &mut json_progress)?;
             Ok(ok_obj(vec![
                 ("backup".into(), Json::Str(backup.display().to_string())),
-                ("firmware".into(), Json::Str(firmware_string(&image))),
+                ("firmware".into(), Json::Str(drv.image_firmware(&image))),
             ]))
         }
         "upload-execute" => {
@@ -604,7 +675,7 @@ fn backend_inner(cmd: &str, args: &[String]) -> Result<Json> {
                 return toroid::err("upload-execute needs --confirm");
             }
             let image = read_image(file)?;
-            upload_execute(port, &image, &mut json_progress)?;
+            upload_execute(drv, port, &image, &mut json_progress)?;
             Ok(ok_obj(vec![]))
         }
         "export-csv" => {
@@ -613,7 +684,7 @@ fn backend_inner(cmd: &str, args: &[String]) -> Result<Json> {
                 _ => return toroid::err("backend export-csv <image> <csv>"),
             };
             let image = read_image(file)?;
-            let text = csv::export_csv(&all_channels(&image)?);
+            let text = csv::export_csv(&all_channels(drv, &image)?, &|p| drv.power_watts(p));
             std::fs::write(out, text).map_err(|e| format!("cannot write {}: {}", out, e))?;
             Ok(ok_obj(vec![("path".into(), Json::Str(out.clone()))]))
         }
@@ -622,9 +693,9 @@ fn backend_inner(cmd: &str, args: &[String]) -> Result<Json> {
                 (Some(a), Some(b)) => (a, b),
                 _ => return toroid::err("backend import-csv <image> <csv>"),
             };
-            let n = import_csv_into(file, csv_file, false)?;
+            let n = import_csv_into(drv, file, csv_file, false)?;
             let image = read_image(file)?;
-            let mut json = load_json(file, &image)?;
+            let mut json = load_json(drv, file, &image)?;
             if let Json::Obj(pairs) = &mut json {
                 pairs.push(("imported".into(), Json::Num(n as f64)));
             }
@@ -634,21 +705,49 @@ fn backend_inner(cmd: &str, args: &[String]) -> Result<Json> {
     }
 }
 
-fn load_json(file: &str, image: &[u8]) -> Result<Json> {
-    let drv = driver();
-    let channels = all_channels(image)?;
+fn load_json(drv: &dyn Driver, file: &str, image: &[u8]) -> Result<Json> {
+    let channels = all_channels(drv, image)?;
+    let firmware = drv.image_firmware(image);
+    let variant = if drv.id() == "uvk5" && !firmware.is_empty() {
+        classify_firmware(&firmware).label().to_string()
+    } else {
+        String::new()
+    };
     Ok(ok_obj(vec![
         ("path".into(), Json::Str(file.to_string())),
         ("size".into(), Json::Num(image.len() as f64)),
-        ("firmware".into(), Json::Str(firmware_string(image))),
+        ("radio".into(), Json::Str(drv.id().to_string())),
+        ("radio_name".into(), Json::Str(drv.display_name())),
+        ("channel_count".into(), Json::Num(drv.channel_count() as f64)),
+        ("first_channel".into(), Json::Num(drv.first_channel() as f64)),
+        ("baud".into(), Json::Num(drv.baud_rate() as f64)),
+        ("max_name_len".into(), Json::Num(drv.max_name_len() as f64)),
+        (
+            "modes".into(),
+            Json::Arr(drv.modes().iter().map(|m| Json::Str(m.to_string())).collect()),
+        ),
+        (
+            "powers".into(),
+            Json::Arr(
+                drv.power_levels()
+                    .iter()
+                    .map(|m| Json::Str(m.to_string()))
+                    .collect(),
+            ),
+        ),
+        ("has_skip".into(), Json::Bool(drv.has_skip())),
+        ("variant".into(), Json::Str(variant)),
+        ("firmware".into(), Json::Str(firmware)),
         (
             "ident".into(),
-            Json::Str(
+            Json::Str(if drv.id() == "uv5r" {
                 image
                     .get(0..8)
                     .map(|b| b.iter().map(|x| format!("{:02x}", x)).collect::<Vec<_>>().join(" "))
-                    .unwrap_or_default(),
-            ),
+                    .unwrap_or_default()
+            } else {
+                String::new()
+            }),
         ),
         (
             "problems".into(),
@@ -686,6 +785,18 @@ fn channel_json(ch: &Channel) -> Json {
         ("pttid".into(), Json::Num(ch.pttid as f64)),
         // Displayed 1-15 in the UI; stored 0-14.
         ("scode".into(), Json::Num((ch.scode as u16 + 1) as f64)),
+        ("scanlists".into(), Json::Num(ch.scanlists as f64)),
+        ("frev".into(), Json::Bool(ch.frev)),
+        ("dtmf_decode".into(), Json::Bool(ch.dtmf_decode)),
+        ("scrambler".into(), Json::Num(ch.scrambler as f64)),
+        (
+            "step".into(),
+            Json::Str(format!(
+                "{}.{:02}",
+                ch.tuning_step_x100 / 100,
+                ch.tuning_step_x100 % 100
+            )),
+        ),
     ])
 }
 
@@ -741,13 +852,26 @@ fn channel_from_json(j: &Json) -> Result<Channel> {
     ch.pttid = j.get("pttid").and_then(|v| v.as_f64()).unwrap_or(0.0) as u8;
     let scode = j.get("scode").and_then(|v| v.as_f64()).unwrap_or(1.0) as i64;
     ch.scode = (scode - 1).clamp(0, 14) as u8;
+    ch.scanlists = j.get("scanlists").and_then(|v| v.as_f64()).unwrap_or(0.0) as u8;
+    ch.frev = j.get("frev").and_then(|v| v.as_bool()).unwrap_or(false);
+    ch.dtmf_decode = j.get("dtmf_decode").and_then(|v| v.as_bool()).unwrap_or(false);
+    ch.scrambler = j.get("scrambler").and_then(|v| v.as_f64()).unwrap_or(0.0) as u8;
+    if let Some(step) = j
+        .get("step")
+        .and_then(|v| v.as_str())
+        .and_then(|v| v.parse::<f64>().ok())
+    {
+        if step > 0.0 {
+            ch.tuning_step_x100 = (step * 100.0).round() as u32;
+        }
+    }
     Ok(ch)
 }
 
 /// Apply a GUI session to an image file. Only channels that actually
 /// changed are re-encoded, so untouched channels keep their exact
 /// bytes (unknown bits and all).
-fn save_session(image_path: &str, session_path: &str) -> Result<usize> {
+fn save_session(drv: &dyn Driver, image_path: &str, session_path: &str) -> Result<usize> {
     let image = read_image(image_path)?;
     let text = std::fs::read_to_string(session_path)
         .map_err(|e| format!("cannot read session {}: {}", session_path, e))?;
@@ -756,13 +880,12 @@ fn save_session(image_path: &str, session_path: &str) -> Result<usize> {
         .get("channels")
         .and_then(|v| v.as_arr())
         .ok_or("session has no channels array")?;
-    let drv = driver();
     let mut next = image.clone();
     let mut changed = 0;
     for row in rows {
         let ch = channel_from_json(row)?;
         let existing = drv.get_channel(&image, ch.number)?;
-        if channels_equal(&existing, &ch) {
+        if channels_equal(&existing, &ch, drv.id() == "uv5r") {
             continue;
         }
         drv.set_channel(&mut next, &ch)?;
@@ -774,12 +897,15 @@ fn save_session(image_path: &str, session_path: &str) -> Result<usize> {
     Ok(changed)
 }
 
-fn channels_equal(a: &Channel, b: &Channel) -> bool {
+fn channels_equal(a: &Channel, b: &Channel, upper_name: bool) -> bool {
     if a.empty && b.empty {
         return true;
     }
     let mut b = b.clone();
-    b.name = b.name.to_uppercase();
+    if upper_name {
+        // UV-5R names are uppercase-only; UV-K5 names keep case.
+        b.name = b.name.to_uppercase();
+    }
     *a == b
 }
 
@@ -814,7 +940,7 @@ fn last_image_path() -> PathBuf {
     home_dir().join(".config/toroid/last-image")
 }
 
-fn gui(image_arg: Option<String>) -> Result<()> {
+fn gui(image_arg: Option<String>, radio: &str) -> Result<()> {
     let ui = find_ui_file().ok_or(
         "cannot find toroid UI (ui/shell.qml). Install it to ~/.local/share/toroid/ui/ \
          or set TOROID_UI_DIR.",
@@ -839,6 +965,7 @@ fn gui(image_arg: Option<String>) -> Result<()> {
         .unwrap_or_else(|_| NAME.to_string());
     let data = Json::Obj(vec![
         ("engine".into(), Json::Str(engine.clone())),
+        ("radio".into(), Json::Str(radio.to_string())),
         ("image".into(), Json::Str(image)),
         ("home".into(), Json::Str(home_dir().display().to_string())),
         (

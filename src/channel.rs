@@ -117,6 +117,8 @@ pub const CROSS_MODES: &[&str] = &[
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Power {
     High,
+    /// UV-K5 middle level (CHIRP label "Med", 3 W); UV-5R rejects it.
+    Medium,
     Low,
 }
 
@@ -124,21 +126,27 @@ impl Power {
     pub fn as_str(&self) -> &'static str {
         match self {
             Power::High => "High",
+            Power::Medium => "Med",
             Power::Low => "Low",
         }
     }
     pub fn parse(s: &str) -> Option<Power> {
         match s.trim() {
             "High" | "high" => return Some(Power::High),
+            "Med" | "med" | "Medium" | "medium" => return Some(Power::Medium),
             "Low" | "low" => return Some(Power::Low),
             _ => {}
         }
         let t = s.trim().trim_end_matches(['W', 'w']).trim();
         match t {
             _ => match t.parse::<f64>() {
-                // CHIRP CSV power is watts; UV-5R levels are 4W/1W.
-                // Anything at/above the midpoint reads as High.
-                Ok(w) if w >= 2.5 => Some(Power::High),
+                // CHIRP CSV power is watts. UV-5R levels are 4W/1W,
+                // UV-K5 levels are 5W/3W/1.5W; thresholds split both
+                // ladders sensibly (4W and 5W read High, 3W reads
+                // Med, 1W/1.5W read Low). A Med imported into a
+                // UV-5R image is refused by that driver.
+                Ok(w) if w >= 3.75 => Some(Power::High),
+                Ok(w) if w >= 2.25 => Some(Power::Medium),
                 Ok(w) if w > 0.0 => Some(Power::Low),
                 _ => None,
             },
@@ -150,6 +158,9 @@ impl Power {
 pub enum Mode {
     Fm,
     Nfm,
+    /// UV-K5 airband AM / narrow AM; UV-5R rejects these.
+    Am,
+    Nam,
 }
 
 impl Mode {
@@ -157,12 +168,16 @@ impl Mode {
         match self {
             Mode::Fm => "FM",
             Mode::Nfm => "NFM",
+            Mode::Am => "AM",
+            Mode::Nam => "NAM",
         }
     }
     pub fn parse(s: &str) -> Option<Mode> {
         match s.trim() {
             "FM" => Some(Mode::Fm),
             "NFM" => Some(Mode::Nfm),
+            "AM" => Some(Mode::Am),
+            "NAM" => Some(Mode::Nam),
             _ => None,
         }
     }
@@ -191,12 +206,25 @@ pub struct Channel {
     pub mode: Mode,
     /// Scan skip ("S" in CHIRP CSV)
     pub skip: bool,
-    // UV-5R channel extras (CHIRP mem.extra). Other drivers may ignore.
+    // Channel extras (CHIRP mem.extra). Drivers ignore the ones
+    // their radio does not have.
+    /// Busy-channel lockout (UV-5R BCL, UV-K5 BCLO)
     pub bcl: bool,
     /// PTT-ID timing: 0 Off, 1 BOT, 2 EOT, 3 Both
     pub pttid: u8,
-    /// PTT-ID code slot, 0-based (displayed 1-15)
+    /// UV-5R PTT-ID code slot, 0-based (displayed 1-15)
     pub scode: u8,
+    /// UV-K5 scan lists: 0 none, 1 list 1, 2 list 2, 3 both
+    pub scanlists: u8,
+    /// UV-K5 frequency reverse (swap TX/RX)
+    pub frev: bool,
+    /// UV-K5 DTMF decode enable
+    pub dtmf_decode: bool,
+    /// UV-K5 scrambler: 0 off, 1-10
+    pub scrambler: u8,
+    /// Tuning step in hundredths of a kHz (1250 = 12.50 kHz).
+    /// UV-K5 stores it per channel; UV-5R ignores it (CSV 5.00).
+    pub tuning_step_x100: u32,
 }
 
 impl Channel {
@@ -221,6 +249,11 @@ impl Channel {
             bcl: false,
             pttid: 0,
             scode: 0,
+            scanlists: 0,
+            frev: false,
+            dtmf_decode: false,
+            scrambler: 0,
+            tuning_step_x100: 500,
         }
     }
 }

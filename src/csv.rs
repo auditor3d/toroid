@@ -70,7 +70,9 @@ fn csv_split(line: &str) -> Vec<String> {
 }
 
 /// Export non-empty channels, CHIRP-style (empty channels omitted).
-pub fn export_csv(channels: &[Channel]) -> String {
+/// Power is written in watts, as CHIRP's CSV format requires;
+/// `power_watts` maps a level to the radio's wattage string.
+pub fn export_csv(channels: &[Channel], power_watts: &dyn Fn(Power) -> &'static str) -> String {
     let mut out = String::new();
     out.push_str(&CSV_HEADER.join(","));
     out.push('\n');
@@ -92,9 +94,9 @@ pub fn export_csv(channels: &[Channel]) -> String {
             format!("{:03}", ch.rx_dtcs),
             ch.cross_mode.clone(),
             ch.mode.as_str().to_string(),
-            "5.00".to_string(), // TStep; UV-5R has no per-channel step
+            format!("{}.{:02}", ch.tuning_step_x100 / 100, ch.tuning_step_x100 % 100),
             if ch.skip { "S".to_string() } else { String::new() },
-            ch.power.as_str().to_string(),
+            power_watts(ch.power).to_string(),
             String::new(), // Comment
             String::new(),
             String::new(),
@@ -182,9 +184,14 @@ pub fn import_csv(text: &str) -> Result<Vec<Channel>> {
         let mode = get(&fields, "Mode");
         if !mode.is_empty() {
             ch.mode = Mode::parse(&mode)
-                .ok_or_else(|| format!("CSV line {}: mode {:?} not supported on UV-5R (FM/NFM)", lineno, mode))?;
+                .ok_or_else(|| format!("CSV line {}: bad Mode {:?}", lineno, mode))?;
         }
         ch.skip = get(&fields, "Skip") == "S";
+        if let Ok(step) = get(&fields, "TStep").parse::<f64>() {
+            if step > 0.0 {
+                ch.tuning_step_x100 = (step * 100.0).round() as u32;
+            }
+        }
         let power = get(&fields, "Power");
         if !power.is_empty() {
             ch.power = Power::parse(&power)
