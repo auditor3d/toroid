@@ -1,0 +1,6 @@
+# toroid: give the active local desktop session access to USB serial
+# programming cables (ttyUSB/ttyACM) via a logind ACL. No group
+# membership, no re-login; access is revoked on logout/session switch.
+# Scope is deliberately all USB serial ports: programming cables for
+# different radios enumerate both ways and share the same chips.
+SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*|ttyACM[0-9]*", TAG+="uaccess"

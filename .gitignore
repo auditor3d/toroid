@@ -1,0 +1,14 @@
+/target
+# Radio images and backups are personal data — never commit them.
+# (The one exception is CHIRP's own test fixture, attributed in NOTICE.)
+*.img
+!tests/fixtures/*.img
+*.backup-*.img
+*.csv
+!tests/fixtures/*.csv
+# Editor / OS junk
+*.swp
+*~
+.DS_Store
+.idea/
+.vscode/

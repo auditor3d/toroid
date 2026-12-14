@@ -1,0 +1,35 @@
+toroid — Copyright (C) 2026 Jon Graeter
+Licensed under the GNU General Public License, version 3 or later.
+See LICENSE for the full text.
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation, either version 3 of the License, or
+(at your option) any later version. It is distributed in the hope
+that it will be useful, but WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+PURPOSE.
+
+Upstream credit
+---------------
+toroid's radio drivers are Rust ports of CHIRP drivers.
+CHIRP is Copyright (C) Dan Smith <dsmith@danplanet.com> and the
+CHIRP contributors, licensed GPL-3.0-or-later:
+https://github.com/kk7ds/chirp / https://chirpmyradio.com
+
+Specifically, v0.1 ports:
+  - chirp/drivers/uv5r.py (Baofeng UV-5R memory map, channel codec,
+    clone protocol, and its safety checks; original driver
+    Copyright 2012 Dan Smith)
+  - chirp/chirp_common.py (channel model, tone/DTCS tables, CSV
+    column format)
+  - chirp/drivers/generic_csv.py (CSV import/export behavior)
+
+The test fixture tests/fixtures/Baofeng_UV-5R.img is CHIRP's own
+test image (tests/images/Baofeng_UV-5R.img in the CHIRP tree),
+redistributed under the GPL for driver testing.
+
+The user interface, application architecture, serial layer, and
+safety model (backup-before-upload with ident/firmware verification)
+are original to toroid. src/json.rs is adapted from ferric
+(Jon Graeter, MIT) with permission of the author.

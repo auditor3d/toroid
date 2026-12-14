@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=toroid
+GenericName=Radio Programming Bench
+Comment=Program a Baofeng UV-5R (Rust core, Quickshell UI)
+Exec=toroid
+Icon=toroid
+Terminal=false
+Categories=HamRadio;Network;
+Keywords=ham;radio;baofeng;uv-5r;chirp;programming;
+StartupWMClass=toroid
