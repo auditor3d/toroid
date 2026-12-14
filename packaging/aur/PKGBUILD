@@ -3,7 +3,7 @@
 # sha256sums finalized from that tarball with updpkgsums and
 # test-built from it.
 pkgname=toroid
-pkgver=0.2.0
+pkgver=0.2.1
 pkgrel=1
 pkgdesc="Radio programming bench for the Baofeng UV-5R and Xindalong/Quansheng UV-K5, in Rust (CHIRP driver port)"
 arch=('x86_64' 'aarch64')

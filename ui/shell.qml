@@ -644,7 +644,7 @@ ShellRoot {
                                 font.bold: true
                             }
                             Text {
-                                text: "radio bench · v0.2.1-dev"
+                                text: "radio bench · v0.2.1"
                                 color: textMuted
                                 font.family: mono
                                 font.pixelSize: 11

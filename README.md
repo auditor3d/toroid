@@ -16,14 +16,16 @@ with no network.
 
 ![toroid v0.1 editing CHIRP's UV-5R test image](screenshots/toroid-v0.1-test-image.png)
 
-> **Status: v0.2.1-dev — F4HWN v4.x support added, awaiting
-> hardware test; v0.2.0 download AND upload hardware-verified
-> on both radios.** Baofeng UV-5R (firmware HN5RV011, 109 programmed
-> channels) since v0.1.1, and Xindalong UV-K5 running egzumer
-> v0.22 custom firmware in v0.2: download, a channel-rename
-> upload, and a 155-channel CHIRP CSV import + upload all
-> exercised against physical hardware, through the same
-> backup-and-verify flow. The cable-access automation (udev
+> **Status: v0.2.1 — download AND upload hardware-verified
+> on both radios, including F4HWN v4.x.** Baofeng UV-5R (firmware
+> HN5RV011, 109 programmed channels) since v0.1.1, and Xindalong
+> UV-K5 (V1 hardware, bootloader 2.00.06) on egzumer v0.22 in
+> v0.2 and on F4HWN v4.3 Bandscope in v0.2.1: download, a
+> channel-rename upload, and a 155-channel CHIRP CSV import +
+> upload all exercised against physical hardware, through the
+> same backup-and-verify flow. Scope is deliberately the tested
+> radios only: UV-5R, and UV-K5 on stock / egzumer / F4HWN v4
+> firmware. The cable-access automation (udev
 > `uaccess` rule, no group membership or re-login) is proven
 > live. Still: keep the backup toroid makes before any upload —
 > it is your undo — and download from your own radio first
@@ -93,7 +95,7 @@ Select it with `--radio uvk5` or the GUI radio selector.
   if the image has no firmware identity or it doesn't match the
   radio that just answered — an egzumer image will not upload to
   a stock radio, or vice versa.
-- **F4HWN v4.x** (0.2.1-dev, awaiting hardware test): the
+- **F4HWN v4.x** (v0.2.1, hardware-verified on v4.3 Bandscope): the
   egzumer-descendant firmware for V1 hardware ("F4HWN v4.3"
   hello) can download and upload, modeled from its dedicated
   CHIRP driver v4.3.0 and the v4.3 firmware source. Same
@@ -109,9 +111,11 @@ Select it with `--radio uvk5` or the GUI radio selector.
   pre-v4 F4HWN. Because the maps differ, **egzumer and F4HWN
   images do not cross-upload** (refused, zero blocks written);
   migrate by CSV into a fresh download from the F4HWN radio.
-- **Hardware-verified** on a Xindalong UV-K5 running egzumer
-  v0.22: download, rename upload, and a 155-channel CSV
-  import + upload. Stock/OSFW/UV-K1 variants are implemented as
+- **Hardware-verified** on a Xindalong UV-K5 (V1) running first
+  egzumer v0.22, then F4HWN v4.3 Bandscope: download, rename
+  upload, and a 155-channel CSV import + upload on each, the
+  F4HWN pass including the egzumer→F4HWN CSV migration after
+  flashing. Stock/OSFW/UV-K1 variants are implemented as
   CHIRP's classes but have not been on the bench here yet, so
   download first and check the firmware string toroid reports
   before uploading. Radio prep differs from the UV-5R: turn the
@@ -204,8 +208,9 @@ command (no interpolation) and the accessibility logic, plus
 serial tests pinning the actual 9600 and 38400 baud rates and 8N1
 termios configuration on a pty (the v0.1.1 baud fix).
 
-Real-hardware read/write is verified for the UV-5R (v0.1.1) and
-the UV-K5 on egzumer v0.22 (v0.2.0) — see the status note at
+Real-hardware read/write is verified for the UV-5R (v0.1.1), the
+UV-K5 on egzumer v0.22 (v0.2.0), and the UV-K5 on F4HWN v4.3
+Bandscope (v0.2.1) — see the status note at
 the top; the mock tests remain as regression coverage for
 protocol shape.
 
@@ -213,8 +218,8 @@ protocol shape.
 
 - Radio settings editor (the `settings`/`ani`/VFO structs are already
   mapped in `src/drivers/uv5r.rs` comments)
-- More drivers, family by family: UV-82 / BF-F8HP (same file in
-  CHIRP), then whatever radio is on the bench next
+- Scope stays the tested radios (UV-5R; UV-K5 stock/egzumer/
+  F4HWN v4) — no untested-driver expansion planned
 - RepeaterBook / stock-config import
 - AUR package (`yay -S toroid`; packaging in `packaging/aur/`)
 

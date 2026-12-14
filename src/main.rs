@@ -78,7 +78,7 @@ fn main() -> ExitCode {
 }
 
 const HELP: &str = "\
-toroid 0.2.1-dev — radio programming bench
+toroid 0.2.1 — radio programming bench
   (Baofeng UV-5R; Xindalong / Quansheng UV-K5 family, new)
 
 Usage:

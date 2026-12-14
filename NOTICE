@@ -41,7 +41,7 @@ Specifically:
     egzumer/F4HWN by JOC2, GPL per its file header) — F4HWN
     variant approval ("F4HWN v4." hello), 3-bit power/BCLO/
     TX-lock byte, third scan list, and attribute layout ported
-    in 0.2.1-dev. The F4HWN v4.3 firmware source
+    in 0.2.1. The F4HWN v4.3 firmware source
     (github.com/armel/uv-k5-firmware-custom, Apache-2.0) was
     read to verify the memory map; no firmware code is included.
   - chirp/chirp_common.py (channel model, tone/DTCS tables, CSV

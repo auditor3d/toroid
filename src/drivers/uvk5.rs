@@ -31,7 +31,8 @@
 //!     below. Only v4.x is approved: F4HWN v5+ targets the
 //!     UV-K1 / UV-K5 V3 (PY32F071) with a different memory map,
 //!     and pre-v4 F4HWN encodings were not verified, so both stay
-//!     restricted. Added in 0.2.1-dev, awaiting hardware test.
+//!     restricted. Added in 0.2.1; hardware-verified on F4HWN
+//!     v4.3 Bandscope (Xindalong UV-K5 V1, bootloader 2.00.06).
 //!   - Anything else (UVK5RestrictedRadio — losehu, F4HWN v5+,
 //!     other custom firmware): download-only. CHIRP reads the
 //!     image but refuses memory edits and upload; toroid does
