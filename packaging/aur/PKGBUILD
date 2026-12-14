@@ -1,7 +1,7 @@
 # Maintainer: Jon Graeter
 # Prepared packaging — not published to the AUR yet. Source is the
 # GitHub release tarball for tag v$pkgver; sha256sums finalized from
-# that tarball (updpkgsums) once the tag is pushed.
+# that tarball with updpkgsums and test-built from it.
 pkgname=toroid
 pkgver=0.1.0
 pkgrel=1
@@ -16,7 +16,7 @@ optdepends=(
 makedepends=('cargo')
 install=toroid.install
 source=("$pkgname-$pkgver.tar.gz::https://github.com/auditor3d/toroid/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('SKIP')
+sha256sums=('db5263cf59fb098d2ed6e5402463455eb6e7320cc60d0cf09f8d6797474b0003')
 
 build() {
   cd "$pkgname-$pkgver"

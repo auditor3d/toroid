@@ -10,6 +10,6 @@ pkgbase = toroid
 	makedepends = cargo
 	optdepends = quickshell: graphical channel editor
 	source = toroid-0.1.0.tar.gz::https://github.com/auditor3d/toroid/archive/refs/tags/v0.1.0.tar.gz
-	sha256sums = SKIP
+	sha256sums = db5263cf59fb098d2ed6e5402463455eb6e7320cc60d0cf09f8d6797474b0003
 
 pkgname = toroid
