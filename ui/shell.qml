@@ -125,7 +125,7 @@ ShellRoot {
         if (id === "uvk5") {
             radioName = "Xindalong UV-K5 / Quansheng UV-K5";
             channelCount = 200; firstChannel = 1; baud = 38400;
-            maxNameLen = 10; modes = ["FM", "NFM", "AM", "NAM"];
+            maxNameLen = 10; modes = ["FM", "NFM", "AM", "NAM", "USB"];
             powers = ["High", "Med", "Low"]; hasSkip = false;
         } else {
             radioName = "Baofeng UV-5R";
@@ -644,7 +644,7 @@ ShellRoot {
                                 font.bold: true
                             }
                             Text {
-                                text: "radio bench · v0.2.0-dev"
+                                text: "radio bench · v0.2.0"
                                 color: textMuted
                                 font.family: mono
                                 font.pixelSize: 11
@@ -1286,9 +1286,11 @@ ShellRoot {
                             }
                             InspectorCycle {
                                 label: "PTT-ID"
-                                value: ["Off", "BOT", "EOT", "Both"][root.channelAt(root.selected).pttid]
+                                // Egzumer adds value 4 (Apollo Quindar).
+                                value: ["Off", "BOT", "EOT", "Both", "Apollo"][root.channelAt(root.selected).pttid]
                                 onClicked: root.setField(root.selected, "pttid",
-                                    (root.channelAt(root.selected).pttid + 1) % 4)
+                                    (root.channelAt(root.selected).pttid + 1) %
+                                    (root.variant.indexOf("egzumer") >= 0 ? 5 : 4))
                             }
                             InspectorField {
                                 visible: root.radio === "uv5r"

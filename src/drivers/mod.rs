@@ -5,7 +5,7 @@
 //!   - its clone protocol over a byte transport.
 //!
 //! Families: Baofeng UV-5R (v0.1, hardware-verified) and the
-//! Xindalong / Quansheng UV-K5 family (v0.2-dev, new).
+//! Xindalong / Quansheng UV-K5 family (v0.2, new).
 
 pub mod uv5r;
 pub mod uvk5;

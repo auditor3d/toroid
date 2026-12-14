@@ -414,7 +414,7 @@ impl Driver for Uv5r {
                 ch.number
             ));
         }
-        if matches!(ch.mode, Mode::Am | Mode::Nam) {
+        if matches!(ch.mode, Mode::Am | Mode::Nam | Mode::Usb) {
             return err(format!(
                 "channel {}: {} mode does not exist on the UV-5R (FM/NFM only)",
                 ch.number,

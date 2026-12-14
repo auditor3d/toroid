@@ -214,7 +214,17 @@ fn variant_classification_matches_chirp() {
     }
     assert_eq!(classify_firmware("OSFW-bd90ca3"), Variant::Osfw);
     assert_eq!(classify_firmware("7.03.01"), Variant::UvK1);
-    for fw in ["EGZUMER v0.21", "losehu", "7.02.01", "7.04.01", "OSFW-other", ""] {
+    // Egzumer: CHIRP's egzumer driver approves the "EGZUMER "
+    // hello prefix exactly.
+    for fw in ["EGZUMER v0.22", "EGZUMER v0.21", "EGZUMER abc1234"] {
+        assert_eq!(classify_firmware(fw), Variant::Egzumer, "{}", fw);
+    }
+    assert_eq!(Variant::Egzumer.label(), "egzumer custom firmware");
+    assert_eq!(Variant::Egzumer.rclass(), "UVK5RadioEgzumer");
+    assert_eq!(Variant::Egzumer.variant_tag(), "egzumer");
+    for fw in [
+        "EGZUMER", "EGZUMERv0.22", "losehu", "F4HWN v4.3", "7.02.01", "7.04.01", "OSFW-other", "",
+    ] {
         assert_eq!(classify_firmware(fw), Variant::Restricted, "{}", fw);
     }
 }
@@ -274,7 +284,7 @@ fn validate_flags_unknown_and_restricted_firmware() {
     let raw = FIXTURE[..uvk5::MEM_SIZE].to_vec();
     let problems = d.validate_image(&raw);
     assert!(problems.iter().any(|p| p.contains("no CHIRP metadata")), "{:?}", problems);
-    let restricted = fixture_with_firmware("EGZUMER v0.21");
+    let restricted = fixture_with_firmware("losehu");
     let problems = d.validate_image(&restricted);
     assert!(problems.iter().any(|p| p.contains("download-only")), "{:?}", problems);
     // Editing a restricted image is refused (CHIRP read-only).
@@ -285,6 +295,12 @@ fn validate_flags_unknown_and_restricted_firmware() {
     ch.tuning_step_x100 = 1250;
     let err = d.set_channel(&mut image, &ch).unwrap_err();
     assert!(err.contains("read-only"), "{}", err);
+    // An egzumer image validates clean and is editable.
+    let egzumer = fixture_with_firmware("EGZUMER v0.22");
+    assert_eq!(d.validate_image(&egzumer), Vec::<String>::new());
+    let mut image = egzumer.clone();
+    d.set_channel(&mut image, &ch).unwrap();
+    assert_eq!(d.get_channel(&image, 1).unwrap().freq_hz, 146_520_000);
 }
 
 // ---------- mock radio ----------
@@ -436,10 +452,16 @@ fn mock_download_stock_and_restricted() {
     assert_eq!(image, FIXTURE[..uvk5::MEM_SIZE]);
     assert_eq!(progress_calls, uvk5::MEM_SIZE / uvk5::MEM_BLOCK);
 
-    // Restricted firmware still downloads (read-only image).
-    let mut radio = MockRadio::new("EGZUMER v0.21");
+    // Egzumer firmware downloads normally (full read/write).
+    let mut radio = MockRadio::new("EGZUMER v0.22");
     let (image, fw) = d.download_with_firmware(&mut radio, &mut |_, _, _| {}).unwrap();
-    assert_eq!(fw, "EGZUMER v0.21");
+    assert_eq!(fw, "EGZUMER v0.22");
+    assert_eq!(image.len(), uvk5::MEM_SIZE);
+
+    // Restricted firmware still downloads (read-only image).
+    let mut radio = MockRadio::new("losehu");
+    let (image, fw) = d.download_with_firmware(&mut radio, &mut |_, _, _| {}).unwrap();
+    assert_eq!(fw, "losehu");
     assert_eq!(image.len(), uvk5::MEM_SIZE);
 
     // Programming mode is named, not a mystery failure.
@@ -485,10 +507,24 @@ fn mock_upload_refusals_write_zero_blocks() {
     assert!(radio.written.is_empty(), "nothing may be written");
 
     // Restricted radio firmware: CHIRP disables upload.
-    let image = fixture_with_firmware("EGZUMER v0.21");
-    let mut radio = MockRadio::new("EGZUMER v0.21");
+    let image = fixture_with_firmware("losehu");
+    let mut radio = MockRadio::new("losehu");
     let err = d.upload(&mut radio, &image, &mut |_, _, _| {}).unwrap_err();
     assert!(err.contains("Upload is disabled"), "{}", err);
+    assert!(radio.written.is_empty());
+
+    // Egzumer image to a stock radio, and stock image to an
+    // egzumer radio: firmware mismatch, zero blocks either way.
+    let image = fixture_with_firmware("EGZUMER v0.22");
+    let mut radio = MockRadio::new("app_2.01.17");
+    let err = d.upload(&mut radio, &image, &mut |_, _, _| {}).unwrap_err();
+    assert!(err.contains("firmware mismatch"), "{}", err);
+    assert!(err.contains("egzumer custom firmware"), "{}", err);
+    assert!(radio.written.is_empty());
+    let image = fixture_with_firmware("app_2.01.17");
+    let mut radio = MockRadio::new("EGZUMER v0.22");
+    let err = d.upload(&mut radio, &image, &mut |_, _, _| {}).unwrap_err();
+    assert!(err.contains("firmware mismatch"), "{}", err);
     assert!(radio.written.is_empty());
 
     // No firmware identity in the image: refuse before hello.
@@ -510,6 +546,256 @@ fn verify_backup_gates_on_firmware_identity() {
     assert!(d.verify_backup(&image, &other, "b.img").is_err());
     let raw = FIXTURE[..uvk5::MEM_SIZE].to_vec();
     assert!(d.verify_backup(&raw, &backup, "b.img").is_err());
-    let restricted = fixture_with_firmware("EGZUMER v0.21");
+    let restricted = fixture_with_firmware("losehu");
     assert!(d.verify_backup(&restricted, &restricted, "b.img").is_err());
+    // Egzumer image + egzumer backup passes; cross-variant fails.
+    let egzumer = fixture_with_firmware("EGZUMER v0.22");
+    assert!(d.verify_backup(&egzumer, &egzumer, "b.img").is_ok());
+    assert!(d.verify_backup(&egzumer, &backup, "b.img").is_err());
+    assert!(d.verify_backup(&image, &egzumer, "b.img").is_err());
+}
+
+// ---------- egzumer firmware ----------
+
+/// Synthetic egzumer image: CHIRP fixture EEPROM bytes relabeled
+/// EGZUMER, with egzumer-specific channel encodings written
+/// through the driver. NOT a hardware capture — constructed from
+/// the documented egzumer memory map (CHIRP uvk5_egzumer.py).
+fn synthetic_egzumer_image() -> Vec<u8> {
+    let d = drv();
+    let mut image = fixture_with_firmware("EGZUMER v0.22");
+    // ENABLE_WIDE_RX build-option bit (0x1FF1 bit 1).
+    image[0x1FF1] |= 0x02;
+    // Egzumer settings bytes toroid must preserve untouched:
+    // scan-list defaults/priority, flock/AM-fix block, DTMF
+    // contacts, calibration.
+    image[0x0F18] = 0x02;
+    image[0x0F40] = 0x5A;
+    image[0x1C00] = 0xA5;
+    image[0x1E00] = 0x3C;
+
+    // USB demodulation + Apollo Quindar PTT-ID + 8.33 kHz step +
+    // both scan lists: none of these exist in stock encoding.
+    let mut usb = Channel::empty(60);
+    usb.empty = false;
+    usb.freq_hz = 124_200_000;
+    usb.name = "SDF TWR".to_string();
+    usb.duplex = Duplex::Off;
+    usb.mode = Mode::Usb;
+    usb.power = Power::Low;
+    usb.pttid = 4;
+    usb.tuning_step_x100 = 833;
+    usb.scanlists = 3;
+    d.set_channel(&mut image, &usb).unwrap();
+    // Compander bits (attribute 0x30) are unmodeled and must
+    // survive a get/set round-trip.
+    image[0x0D60 + 59] |= 0x20;
+
+    // AM airband RX-only, DCS repeater, CTCSS repeater.
+    let mut am = Channel::empty(61);
+    am.empty = false;
+    am.freq_hz = 119_500_000;
+    am.name = "LOU TWR".to_string();
+    am.duplex = Duplex::Off;
+    am.mode = Mode::Am;
+    am.power = Power::Low;
+    am.tuning_step_x100 = 2500;
+    d.set_channel(&mut image, &am).unwrap();
+
+    let mut dcs = Channel::empty(62);
+    dcs.empty = false;
+    dcs.freq_hz = 442_500_000;
+    dcs.name = "N4TNS DCS".to_string();
+    dcs.duplex = Duplex::Plus;
+    dcs.offset_hz = 5_000_000;
+    dcs.tmode = ToneMode::Dtcs;
+    dcs.dtcs = 365;
+    dcs.rx_dtcs = 365;
+    dcs.power = Power::High;
+    dcs.tuning_step_x100 = 500;
+    dcs.scanlists = 1;
+    d.set_channel(&mut image, &dcs).unwrap();
+    image
+}
+
+#[test]
+fn egzumer_encoding_round_trips_byte_identical() {
+    let d = drv();
+    let image = synthetic_egzumer_image();
+    assert_eq!(d.validate_image(&image), Vec::<String>::new());
+
+    let usb = d.get_channel(&image, 60).unwrap();
+    assert_eq!(usb.mode, Mode::Usb);
+    assert_eq!(usb.pttid, 4);
+    assert_eq!(usb.tuning_step_x100, 833);
+    assert_eq!(usb.scanlists, 3);
+    assert_eq!(usb.duplex, Duplex::Off);
+    // Byte 0x0B: modulation 2 (USB) << 4 | shift 2 (off fakes -).
+    assert_eq!(image[59 * 16 + 11], 0x22);
+    let am = d.get_channel(&image, 61).unwrap();
+    assert_eq!(am.mode, Mode::Am);
+    assert_eq!(image[60 * 16 + 11], 0x12);
+    let dcs = d.get_channel(&image, 62).unwrap();
+    assert_eq!(dcs.tmode, ToneMode::Dtcs);
+    assert_eq!(dcs.dtcs, 365);
+
+    // Get/set every live channel: byte-identical, including
+    // compander bits, egzumer settings, and calibration.
+    let mut again = image.clone();
+    for n in 1..=200 {
+        let ch = d.get_channel(&image, n).unwrap();
+        if !ch.empty {
+            d.set_channel(&mut again, &ch).unwrap();
+        }
+    }
+    assert_eq!(again, image);
+}
+
+#[test]
+fn egzumer_single_edit_is_isolated_and_preserves_settings() {
+    let d = drv();
+    let image = synthetic_egzumer_image();
+    let mut edited = image.clone();
+    let mut ch = d.get_channel(&edited, 62).unwrap();
+    ch.name = "RENAMED".to_string();
+    d.set_channel(&mut edited, &ch).unwrap();
+    let name_range = (0x0F50 + 61 * 16)..(0x0F50 + 62 * 16);
+    for (i, (a, b)) in image.iter().zip(edited.iter()).enumerate() {
+        if a != b {
+            assert!(name_range.contains(&i), "byte {:#x} changed outside name", i);
+        }
+    }
+    // Egzumer settings / contacts / calibration / build options.
+    for addr in [0x0F18, 0x0F40, 0x1C00, 0x1E00, 0x1FF1] {
+        assert_eq!(edited[addr], image[addr], "byte {:#x} preserved", addr);
+    }
+}
+
+#[test]
+fn egzumer_only_fields_refused_on_stock() {
+    let d = drv();
+    let mut stock = fixture_with_firmware("app_2.01.17");
+    let before = stock.clone();
+    let mut ch = Channel::empty(60);
+    ch.empty = false;
+    ch.freq_hz = 124_200_000;
+    ch.mode = Mode::Usb;
+    ch.tuning_step_x100 = 500;
+    assert!(d.set_channel(&mut stock, &ch).is_err(), "USB on stock");
+    ch.mode = Mode::Am;
+    ch.pttid = 4;
+    assert!(d.set_channel(&mut stock, &ch).is_err(), "PTT-ID 4 on stock");
+    ch.pttid = 0;
+    ch.tuning_step_x100 = 833;
+    assert!(d.set_channel(&mut stock, &ch).is_err(), "8.33 step on stock");
+    assert_eq!(stock, before, "refusals touch no byte");
+
+    // The same fields are accepted on an egzumer image, and an
+    // egzumer-only step index decodes back.
+    let mut egzumer = fixture_with_firmware("EGZUMER v0.22");
+    ch.mode = Mode::Usb;
+    ch.pttid = 4;
+    d.set_channel(&mut egzumer, &ch).unwrap();
+    let back = d.get_channel(&egzumer, 60).unwrap();
+    assert_eq!(back.mode, Mode::Usb);
+    assert_eq!(back.pttid, 4);
+    assert_eq!(back.tuning_step_x100, 833);
+}
+
+#[test]
+fn egzumer_band_tables_follow_wide_rx_bit() {
+    // Wide: 18-108 is band 0; standard: 50-76 only, 600 cap.
+    assert_eq!(uvk5::find_band_egzumer(90_000_000, true), Some(0));
+    assert_eq!(uvk5::find_band_egzumer(90_000_000, false), None);
+    assert_eq!(uvk5::find_band_egzumer(108_000_000, true), Some(0));
+    assert_eq!(uvk5::find_band_egzumer(124_200_000, false), Some(1));
+    assert_eq!(uvk5::find_band_egzumer(146_520_000, false), Some(2));
+    assert_eq!(uvk5::find_band_egzumer(462_600_000, false), Some(5));
+    assert_eq!(uvk5::find_band_egzumer(900_000_000, true), Some(6));
+    assert_eq!(uvk5::find_band_egzumer(900_000_000, false), None);
+}
+
+#[test]
+fn louisville_csv_imports_into_egzumer_image() {
+    let d = drv();
+    let text = include_str!("fixtures/louisville-uvk5.csv");
+    let rows = import_csv(text).unwrap();
+    assert_eq!(rows.len(), 155);
+
+    // Clean-slate import, as toroid's import-csv --clear does.
+    let mut image = synthetic_egzumer_image();
+    for n in 1..=200 {
+        d.set_channel(&mut image, &Channel::empty(n)).unwrap();
+    }
+    for ch in &rows {
+        d.set_channel(&mut image, ch).unwrap();
+    }
+    assert_eq!(d.validate_image(&image), Vec::<String>::new());
+    let live: Vec<Channel> = (1..=200)
+        .map(|n| d.get_channel(&image, n).unwrap())
+        .filter(|c| !c.empty)
+        .collect();
+    assert_eq!(live.len(), 155);
+    // Spot checks across banks: calling, SKYWARN, GMRS RX-only,
+    // AM tower, NOAA.
+    assert_eq!(live[0].name, "2M CALL");
+    let skywarn = live.iter().find(|c| c.name == "SKYWARN").unwrap();
+    assert_eq!(skywarn.freq_hz, 146_700_000);
+    assert_eq!(skywarn.duplex, Duplex::Minus);
+    assert_eq!(skywarn.rtone_x10, 797);
+    let gmrs = live.iter().find(|c| c.name == "GMRS FKNOB").unwrap();
+    assert_eq!(gmrs.duplex, Duplex::Off);
+    let sdf = live.iter().find(|c| c.name == "SDF TWR").unwrap();
+    assert_eq!(sdf.mode, Mode::Am);
+    assert_eq!(sdf.duplex, Duplex::Off);
+    assert_eq!(sdf.tuning_step_x100, 2500);
+    let wx = live.iter().find(|c| c.name == "WX LOU").unwrap();
+    assert_eq!(wx.freq_hz, 162_475_000);
+    // DCS repeaters survive.
+    assert!(live.iter().any(|c| c.tmode == ToneMode::Dtcs && c.dtcs == 365));
+
+    // Export round-trips the imported rows.
+    let exported = export_csv(&live, &|p| d.power_watts(p));
+    let reimported = import_csv(&exported).unwrap();
+    assert_eq!(reimported.len(), 155);
+    for (a, b) in rows.iter().zip(reimported.iter()) {
+        assert_eq!(a.number, b.number);
+        assert_eq!(a.name, b.name);
+        assert_eq!(a.freq_hz, b.freq_hz);
+        assert_eq!(a.duplex, b.duplex);
+        assert_eq!(a.mode, b.mode);
+        assert_eq!(a.tmode, b.tmode);
+    }
+    // Firmware identity survives the import.
+    assert_eq!(d.image_firmware(&image), "EGZUMER v0.22");
+}
+
+#[test]
+fn mock_upload_egzumer_writes_prog_region_only() {
+    let d = drv();
+    let mut image = synthetic_egzumer_image();
+    let mut ch = d.get_channel(&image, 62).unwrap();
+    ch.name = "EDITED".to_string();
+    d.set_channel(&mut image, &ch).unwrap();
+    image[0x1F00] = 0x42; // calibration scribble: never written
+
+    let mut radio = MockRadio::new("EGZUMER v0.22");
+    radio.image = synthetic_egzumer_image()[..uvk5::MEM_SIZE].to_vec();
+    let above_prog = radio.image[uvk5::PROG_SIZE..].to_vec();
+    d.upload(&mut radio, &image, &mut |_, _, _| {}).unwrap();
+
+    assert_eq!(radio.written.len(), uvk5::PROG_SIZE / uvk5::MEM_BLOCK);
+    assert!(radio
+        .written
+        .iter()
+        .all(|(off, data)| *off < uvk5::PROG_SIZE && data.len() == uvk5::MEM_BLOCK));
+    assert_eq!(radio.image[uvk5::PROG_SIZE..], above_prog[..]);
+    // Radio image now carries the edit, decoded as egzumer.
+    let mut radio_image = radio.image.clone();
+    radio_image.extend_from_slice(&make_metadata_trailer(&[(
+        "uvk5_firmware",
+        "EGZUMER v0.22",
+    )]));
+    assert_eq!(d.get_channel(&radio_image, 62).unwrap().name, "EDITED");
+    assert_eq!(radio.resets, 1);
 }

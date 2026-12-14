@@ -2,7 +2,8 @@
 
 A radio programming bench in Rust, with an original Quickshell UI.
 It speaks the **Baofeng UV-5R** (v0.1, hardware-verified) and, new
-in v0.2-dev, the **Xindalong UV-K5 / Quansheng UV-K5 family**.
+in v0.2, the **Xindalong UV-K5 / Quansheng UV-K5 family**
+(hardware-verified on egzumer firmware).
 Drivers are ported one
 family at a time from [CHIRP](https://chirpmyradio.com) — toroid is
 its own app (own name, own UI, own safety model), not a CHIRP fork,
@@ -15,14 +16,17 @@ with no network.
 
 ![toroid v0.1 editing CHIRP's UV-5R test image](screenshots/toroid-v0.1-test-image.png)
 
-> **Status: v0.1.1 — download AND upload hardware-verified on a
-> real Baofeng UV-5R (firmware HN5RV011).** The clone protocol,
-> channel editing, and the backup-and-verify upload flow have all
-> been exercised against physical hardware (109 programmed
-> channels), and the cable-access automation (udev `uaccess` rule,
-> no group membership or re-login) is proven live. Still: keep
-> the backup toroid makes before any upload — it is your undo —
-> and download from your own radio first (see Safety model).
+> **Status: v0.2.0 — download AND upload hardware-verified on
+> both radios.** Baofeng UV-5R (firmware HN5RV011, 109 programmed
+> channels) since v0.1.1, and Xindalong UV-K5 running egzumer
+> v0.22 custom firmware in v0.2: download, a channel-rename
+> upload, and a 155-channel CHIRP CSV import + upload all
+> exercised against physical hardware, through the same
+> backup-and-verify flow. The cable-access automation (udev
+> `uaccess` rule, no group membership or re-login) is proven
+> live. Still: keep the backup toroid makes before any upload —
+> it is your undo — and download from your own radio first
+> (see Safety model).
 
 ## What it does
 
@@ -59,15 +63,16 @@ untouched: an unmodified image round-trips byte-identical
 (tested, both radios), and editing one channel changes only that
 channel's bytes (tested, both radios).
 
-## UV-K5 family (v0.2-dev, new — not yet hardware-tested)
+## UV-K5 family (v0.2, hardware-verified on egzumer v0.22)
 
 The Xindalong UV-K5 is a clone of the Quansheng UV-K5; CHIRP has no
 Xindalong entry, and its `uvk5.py` is what this driver ports.
 Select it with `--radio uvk5` or the GUI radio selector.
 
-- **200 channels** (1–200), 10-character names, FM/NFM/AM/NAM,
-  High/Med/Low power, per-channel tuning step, scan lists 1/2,
-  BCLO, frequency reverse, DTMF decode, scrambler, PTT-ID — the
+- **200 channels** (1–200), 10-character names, FM/NFM/AM/NAM
+  (plus USB demodulation on egzumer firmware), High/Med/Low
+  power, per-channel tuning step, scan lists 1/2, BCLO,
+  frequency reverse, DTMF decode, scrambler, PTT-ID — the
   channel fields CHIRP models. Settings, VFO memories, DTMF
   contacts, and the calibration region (0x1D00–0x2000, never
   written) are preserved untouched.
@@ -78,18 +83,22 @@ Select it with `--radio uvk5` or the GUI radio selector.
   itself.
 - **Firmware variants, exactly as CHIRP's classes**: stock OEM
   firmware (also Retevis RA79 / MaxTalker TK-6), OSFW-bd90ca3,
-  and UV-K1 7.03.x can download and upload. Any other firmware
-  (egzumer, losehu, other custom builds) is **download-only /
-  read-only**, as in CHIRP. The firmware string from hello is
-  stored in the image's CHIRP metadata trailer (`uvk5_firmware`)
-  on download; upload refuses if the image has no firmware
-  identity or it doesn't match the radio that just answered.
-- **First hardware test is download-first**: plug in the
-  Xindalong, `toroid --radio uvk5 download /dev/ttyUSB0 uvk5.img`,
-  check the firmware string it reports and that the channels look
-  right, and only then try an edit + upload (which backs up and
-  verifies first, as always). Radio prep differs from the UV-5R:
-  turn the radio **on before** connecting the cable.
+  UV-K1 7.03.x, and egzumer custom firmware ("EGZUMER ..." hello,
+  with its modulation/PTT-ID/step/band encoding differences) can
+  download and upload. Any other firmware (losehu, F4HWN, other
+  custom builds) is **download-only / read-only**, as in CHIRP.
+  The firmware string from hello is stored in the image's CHIRP
+  metadata trailer (`uvk5_firmware`) on download; upload refuses
+  if the image has no firmware identity or it doesn't match the
+  radio that just answered — an egzumer image will not upload to
+  a stock radio, or vice versa.
+- **Hardware-verified** on a Xindalong UV-K5 running egzumer
+  v0.22: download, rename upload, and a 155-channel CSV
+  import + upload. Stock/OSFW/UV-K1 variants are implemented as
+  CHIRP's classes but have not been on the bench here yet, so
+  download first and check the firmware string toroid reports
+  before uploading. Radio prep differs from the UV-5R: turn the
+  radio **on before** connecting the cable.
 
 ## Safety model
 
@@ -164,7 +173,7 @@ Needs `quickshell` for the GUI; the CLI works without it.
 cargo test
 ```
 
-39 tests: decode cross-checked against CHIRP itself for both
+45 tests: decode cross-checked against CHIRP itself for both
 radios, byte-identical round-trip of CHIRP's UV-5R and UV-K5 test
 images, single-channel edit isolation, CSV round-trip, ident/hello
 parsing (UV-5R 12-byte ident and blacklist; UV-K5 firmware variant
@@ -177,17 +186,17 @@ command (no interpolation) and the accessibility logic, plus
 serial tests pinning the actual 9600 and 38400 baud rates and 8N1
 termios configuration on a pty (the v0.1.1 baud fix).
 
-Real-hardware read/write is verified as of v0.1.1 (see the
-status note at the top); the mock tests remain as regression
-coverage for protocol shape.
+Real-hardware read/write is verified for the UV-5R (v0.1.1) and
+the UV-K5 on egzumer v0.22 (v0.2.0) — see the status note at
+the top; the mock tests remain as regression coverage for
+protocol shape.
 
 ## Roadmap
 
 - Radio settings editor (the `settings`/`ani`/VFO structs are already
   mapped in `src/drivers/uv5r.rs` comments)
-- Hardware-verify the UV-K5 driver (download first), then more
-  drivers, family by family: UV-82 / BF-F8HP (same file in CHIRP),
-  then whatever radio is on the bench next
+- More drivers, family by family: UV-82 / BF-F8HP (same file in
+  CHIRP), then whatever radio is on the bench next
 - RepeaterBook / stock-config import
 - AUR package (`yay -S toroid`; packaging in `packaging/aur/`)
 

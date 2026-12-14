@@ -2,7 +2,7 @@
 //!
 //! Rust core, original Quickshell UI, drivers ported one radio family
 //! at a time from CHIRP (GPL-3.0-or-later; see NOTICE). v0.1 shipped
-//! the Baofeng UV-5R driver (hardware-verified); v0.2-dev adds the
+//! the Baofeng UV-5R driver (hardware-verified); v0.2 adds the
 //! Xindalong / Quansheng UV-K5 family. Channel editing over a
 //! clone-mode memory image, CHIRP-compatible CSV, and clone
 //! protocols with a backup-before-upload safety model.

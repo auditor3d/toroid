@@ -161,6 +161,9 @@ pub enum Mode {
     /// UV-K5 airband AM / narrow AM; UV-5R rejects these.
     Am,
     Nam,
+    /// Egzumer UV-K5 SSB (USB) demodulation; other radios and
+    /// stock UV-K5 firmware reject it.
+    Usb,
 }
 
 impl Mode {
@@ -170,6 +173,7 @@ impl Mode {
             Mode::Nfm => "NFM",
             Mode::Am => "AM",
             Mode::Nam => "NAM",
+            Mode::Usb => "USB",
         }
     }
     pub fn parse(s: &str) -> Option<Mode> {
@@ -178,6 +182,7 @@ impl Mode {
             "NFM" => Some(Mode::Nfm),
             "AM" => Some(Mode::Am),
             "NAM" => Some(Mode::Nam),
+            "USB" => Some(Mode::Usb),
             _ => None,
         }
     }
@@ -210,7 +215,8 @@ pub struct Channel {
     // their radio does not have.
     /// Busy-channel lockout (UV-5R BCL, UV-K5 BCLO)
     pub bcl: bool,
-    /// PTT-ID timing: 0 Off, 1 BOT, 2 EOT, 3 Both
+    /// PTT-ID timing: 0 Off, 1 BOT, 2 EOT, 3 Both;
+    /// egzumer UV-K5 adds 4 Apollo Quindar.
     pub pttid: u8,
     /// UV-5R PTT-ID code slot, 0-based (displayed 1-15)
     pub scode: u8,

@@ -1,8 +1,11 @@
 //! Xindalong UV-K5 / Quansheng UV-K5 family driver — a Rust port of
-//! CHIRP's `chirp/drivers/uvk5.py`, GPL-3.0-or-later. Original CHIRP
-//! driver: Copyright 2023 Jacek Lipkowski <sq5bpf@lipkowski.org>
-//! (UV-K5), Copyright 2025 Thibaut Berg (UV-K1), based on template.py
-//! Copyright 2012 Dan Smith <dsmith@danplanet.com>. See NOTICE.
+//! CHIRP's `chirp/drivers/uvk5.py` plus its egzumer extension
+//! (`uvk5_egzumer.py`, in official CHIRP), GPL-3.0-or-later.
+//! Original CHIRP driver: Copyright 2023 Jacek Lipkowski
+//! <sq5bpf@lipkowski.org> (UV-K5), Copyright 2025 Thibaut Berg
+//! (UV-K1), egzumer adaptation by EGZUMER and JOC2, based on
+//! template.py Copyright 2012 Dan Smith <dsmith@danplanet.com>.
+//! See NOTICE.
 //!
 //! Jon's radio is a Xindalong UV-K5, a clone of the Quansheng UV-K5.
 //! CHIRP has no Xindalong entry; its uvk5.py covers the Quansheng
@@ -16,7 +19,10 @@
 //!   - UV-K1 firmware 7.03.x (UVK1Radio): read/write of channels
 //!     (CHIRP disables settings editing there; toroid does not edit
 //!     settings on any variant yet, so nothing changes).
-//!   - Anything else (UVK5RestrictedRadio — egzumer, losehu, other
+//!   - Egzumer custom firmware (UVK5RadioEgzumer, hello string
+//!     "EGZUMER ..."): full read/write, with egzumer's channel
+//!     encoding differences (below). Jon's Xindalong runs this.
+//!   - Anything else (UVK5RestrictedRadio — losehu, F4HWN, other
 //!     custom firmware): download-only. CHIRP reads the image but
 //!     refuses memory edits and upload; toroid does the same.
 //!
@@ -49,6 +55,28 @@
 //!   u8 step, u8 scrambler
 //! Attribute byte: is_scanlist1:1, is_scanlist2:1, compander:2,
 //!   is_free:1, band:3.
+//!
+//! Egzumer keeps that layout and addresses (channels 0x0000,
+//! attributes 0x0D60, settings 0x0E40.., names 0x0F50, DTMF
+//! contacts 0x1C00, calibration 0x1E00..) and changes only:
+//!   - byte 0x0B is modulation:4, shift:4 — modulation 0 FM,
+//!     1 AM, 2 USB (SSB demod), combined with the bandwidth bit
+//!     for FM/NFM/AM/NAM/USB; shift values are unchanged. (For
+//!     FM/AM this coincides with stock's enable_am bit.)
+//!   - byte 0x0D is unk:4, dtmf_pttid:3, dtmf_decode:1 — PTT-ID
+//!     gains value 4 (Apollo Quindar).
+//!   - the step byte indexes egzumer's 24-entry step list (the
+//!     first six entries match stock, then 8.33, 0.01, ... kHz).
+//!   - attribute band indexes egzumer's band table, wide-RX or
+//!     standard per the ENABLE_WIDE_RX build-option bit the
+//!     firmware writes at 0x1FF1 (never written by toroid).
+//!   - egzumer settings live in the same settings region
+//!     (scan-list defaults/priority at 0x0F18, flock/AM-fix/etc.
+//!     at 0x0F40); toroid does not model settings on any variant,
+//!     so they ride through byte-for-byte in the image, and
+//!     calibration/build options above PROG_SIZE are never
+//!     written. Compander (attribute bits) is likewise preserved
+//!     unmodeled, as on stock.
 //!
 //! Clone protocol (38400 8N1): packets are
 //!   AB CD <len> 00 | xor(data + crc16-xmodem-le) | DC BA
@@ -84,6 +112,16 @@ pub const DTCS_CODES: &[u16] = &[
 /// Tuning steps (kHz x100), CHIRP _steps.
 pub const STEPS_X100: &[u32] = &[250, 500, 625, 1000, 1250, 2500];
 
+/// Egzumer tuning steps (kHz x100), its CHIRP driver's _steps:
+/// 2.5, 5, 6.25, 10, 12.5, 25, 8.33, 0.01, 0.05, 0.1, 0.25, 0.5,
+/// 1, 1.25, 9, 15, 20, 30, 50, 100, 125, 200, 250, 500 kHz.
+/// The first six match stock, so CSV steps 5.00/25.00 encode the
+/// same index on both.
+pub const STEPS_EGZUMER_X100: &[u32] = &[
+    250, 500, 625, 1000, 1250, 2500, 833, 1, 5, 10, 25, 50, 100, 125, 900, 1500, 2000, 3000,
+    5000, 10000, 12500, 20000, 25000, 50000,
+];
+
 /// Bands the radio's channel-attribute band index refers to.
 /// CHIRP's get_features advertises BANDS_NOLIMITS and its
 /// set_memory (via a long-standing quirk) bands channels with the
@@ -111,6 +149,52 @@ pub fn find_band(hz: u64) -> Option<u8> {
         .map(|i| i as u8)
 }
 
+/// Egzumer band tables (its CHIRP driver's BANDS_WIDE /
+/// BANDS_STANDARD, MHz ranges as Hz). Which one applies is the
+/// firmware's ENABLE_WIDE_RX build option, recorded by the
+/// firmware itself at EEPROM 0x1FF1 bit 1.
+const BANDS_EGZUMER_WIDE: &[(u64, u64)] = &[
+    (18_000_000, 108_000_000),
+    (108_000_000, 136_999_900),
+    (137_000_000, 173_999_900),
+    (174_000_000, 349_999_900),
+    (350_000_000, 399_999_900),
+    (400_000_000, 469_999_900),
+    (470_000_000, 1_300_000_000),
+];
+const BANDS_EGZUMER_STANDARD: &[(u64, u64)] = &[
+    (50_000_000, 76_000_000),
+    (108_000_000, 136_999_900),
+    (137_000_000, 173_999_900),
+    (174_000_000, 349_999_900),
+    (350_000_000, 399_999_900),
+    (400_000_000, 469_999_900),
+    (470_000_000, 600_000_000),
+];
+
+/// Egzumer _find_band: first table entry containing the
+/// frequency (so exactly 108.000 MHz is band 0 on wide builds,
+/// as in CHIRP's dict-order scan).
+pub fn find_band_egzumer(hz: u64, wide_rx: bool) -> Option<u8> {
+    let bands = if wide_rx {
+        BANDS_EGZUMER_WIDE
+    } else {
+        BANDS_EGZUMER_STANDARD
+    };
+    bands
+        .iter()
+        .position(|(lo, hi)| hz >= *lo && hz <= *hi)
+        .map(|i| i as u8)
+}
+
+/// ENABLE_WIDE_RX build-option bit in an egzumer image
+/// (BUILD_OPTIONS at 0x1FF0; second byte, bit 1). CHIRP defaults
+/// to wide when it has no image; toroid images are full EEPROM
+/// dumps, so a short image simply reads as not-wide.
+fn egzumer_wide_rx(image: &[u8]) -> bool {
+    image.get(0x1FF1).map(|b| b & 0x02 != 0).unwrap_or(false)
+}
+
 /// Which of CHIRP's uvk5.py variant classes a firmware string
 /// belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,6 +205,9 @@ pub enum Variant {
     Osfw,
     /// UVK1Radio
     UvK1,
+    /// UVK5RadioEgzumer: egzumer custom firmware, full read/write
+    /// with egzumer channel encoding.
+    Egzumer,
     /// UVK5RestrictedRadio: unsupported (custom) firmware,
     /// download-only.
     Restricted,
@@ -132,6 +219,7 @@ impl Variant {
             Variant::Stock => "stock UV-K5 firmware",
             Variant::Osfw => "OSFW custom firmware",
             Variant::UvK1 => "UV-K1 firmware",
+            Variant::Egzumer => "egzumer custom firmware",
             Variant::Restricted => "unsupported firmware (download-only)",
         }
     }
@@ -141,12 +229,14 @@ impl Variant {
             Variant::Stock => "UVK5Radio",
             Variant::Osfw => "OSFWUVK5Radio",
             Variant::UvK1 => "UVK1Radio",
+            Variant::Egzumer => "UVK5RadioEgzumer",
             Variant::Restricted => "UVK5RestrictedRadio",
         }
     }
     pub fn variant_tag(&self) -> &'static str {
         match self {
             Variant::Osfw => "OSFW",
+            Variant::Egzumer => "egzumer",
             Variant::Restricted => "unsupported",
             _ => "",
         }
@@ -156,6 +246,11 @@ impl Variant {
 /// CHIRP's k5_approve_firmware checks, class by class. Order
 /// matters only for strings that could match two classes; none do.
 pub fn classify_firmware(firmware: &str) -> Variant {
+    // UVK5RadioEgzumer: CHIRP's egzumer driver approves exactly
+    // the "EGZUMER " hello prefix (e.g. "EGZUMER v0.22").
+    if firmware.starts_with("EGZUMER ") {
+        return Variant::Egzumer;
+    }
     // OSFWUVK5Radio: exactly one approved build.
     if firmware == "OSFW-bd90ca3" {
         return Variant::Osfw;
@@ -189,6 +284,16 @@ impl Uvk5 {
     /// Firmware recorded in an image's metadata trailer, if any.
     pub fn firmware_of(image: &[u8]) -> Option<String> {
         metadata_field(image, "uvk5_firmware")
+    }
+    /// Variant an image belongs to, from its recorded firmware.
+    /// No identity reads as stock encoding (CHIRP's base driver
+    /// is the detecting class); upload still refuses identity-
+    /// less images outright, so this only affects local editing
+    /// of a trailer-less dump, never what reaches a radio.
+    pub fn variant_of(image: &[u8]) -> Variant {
+        Self::firmware_of(image)
+            .map(|fw| classify_firmware(&fw))
+            .unwrap_or(Variant::Stock)
     }
 }
 
@@ -309,7 +414,9 @@ impl Driver for Uvk5 {
         10
     }
     fn modes(&self) -> &'static [&'static str] {
-        &["FM", "NFM", "AM", "NAM"]
+        // USB is egzumer-only; the backend load result trims it
+        // for non-egzumer images, and set_channel refuses it there.
+        &["FM", "NFM", "AM", "NAM", "USB"]
     }
     fn power_levels(&self) -> &'static [&'static str] {
         &["High", "Med", "Low"]
@@ -420,13 +527,28 @@ impl Driver for Uvk5 {
             ToneMode::None
         };
 
-        let enable_am = mem[11] & 0x10 != 0;
+        let egzumer = Self::variant_of(image) == Variant::Egzumer;
         let bandwidth = mem[12] & 0x02 != 0;
-        ch.mode = match (enable_am, bandwidth) {
-            (true, true) => Mode::Nam,
-            (true, false) => Mode::Am,
-            (false, true) => Mode::Nfm,
-            (false, false) => Mode::Fm,
+        ch.mode = if egzumer {
+            // modulation:4 — 0 FM, 1 AM, 2 USB; bandwidth picks
+            // the narrow variant (USB is always narrow in CHIRP's
+            // egzumer driver). Unknown modulation reads as FM,
+            // as CHIRP does.
+            match (mem[11] >> 4, bandwidth) {
+                (1, true) => Mode::Nam,
+                (1, false) => Mode::Am,
+                (2, _) => Mode::Usb,
+                (0, true) => Mode::Nfm,
+                _ => Mode::Fm,
+            }
+        } else {
+            let enable_am = mem[11] & 0x10 != 0;
+            match (enable_am, bandwidth) {
+                (true, true) => Mode::Nam,
+                (true, false) => Mode::Am,
+                (false, true) => Mode::Nfm,
+                (false, false) => Mode::Fm,
+            }
         };
         ch.bcl = mem[12] & 0x10 != 0;
         ch.power = match (mem[12] >> 2) & 0x03 {
@@ -435,12 +557,16 @@ impl Driver for Uvk5 {
             _ => Power::Low,
         };
         ch.frev = mem[12] & 0x01 != 0;
-        ch.pttid = (mem[13] >> 1) & 0x03;
+        // Egzumer PTT-ID is 3 bits (adds 4 Apollo Quindar);
+        // stock is 2 bits in the same position.
+        ch.pttid = if egzumer {
+            (mem[13] >> 1) & 0x07
+        } else {
+            (mem[13] >> 1) & 0x03
+        };
         ch.dtmf_decode = mem[13] & 0x01 != 0;
-        ch.tuning_step_x100 = STEPS_X100
-            .get(mem[14] as usize)
-            .copied()
-            .unwrap_or(250);
+        let steps = if egzumer { STEPS_EGZUMER_X100 } else { STEPS_X100 };
+        ch.tuning_step_x100 = steps.get(mem[14] as usize).copied().unwrap_or(250);
         let scrambler = mem[15] & 0x0F;
         ch.scrambler = if (scrambler as usize) <= 10 { scrambler } else { 0 };
         ch.scanlists = match (attr & 0x80 != 0, attr & 0x40 != 0) {
@@ -458,16 +584,18 @@ impl Driver for Uvk5 {
             return err("image too short for UV-K5 channel data (expected a 0x2000-byte EEPROM dump)");
         }
         // Restricted firmware images are read-only, as in CHIRP
-        // (UVK5RestrictedRadio.set_memory raises).
-        if let Some(fw) = Self::firmware_of(image) {
-            if classify_firmware(&fw) == Variant::Restricted {
-                return err(format!(
-                    "image firmware {:?} is unsupported (custom firmware): \
-                     download-only, memories are read-only. toroid will not \
-                     edit or upload it, exactly as CHIRP refuses.",
-                    fw
-                ));
-            }
+        // (UVK5RestrictedRadio.set_memory raises). Egzumer images
+        // are editable with egzumer encoding.
+        let variant = Self::variant_of(image);
+        let egzumer = variant == Variant::Egzumer;
+        if variant == Variant::Restricted {
+            let fw = Self::firmware_of(image).unwrap_or_default();
+            return err(format!(
+                "image firmware {:?} is unsupported (custom firmware): \
+                 download-only, memories are read-only. toroid will not \
+                 edit or upload it, exactly as CHIRP refuses.",
+                fw
+            ));
         }
         if ch.empty {
             image[mem_off..mem_off + 16].fill(0xFF);
@@ -485,7 +613,14 @@ impl Driver for Uvk5 {
                 ch.number
             ));
         }
-        let band = find_band(ch.freq_hz).ok_or_else(|| {
+        let band_of = |hz: u64| {
+            if egzumer {
+                find_band_egzumer(hz, egzumer_wide_rx(image))
+            } else {
+                find_band(hz)
+            }
+        };
+        let band = band_of(ch.freq_hz).ok_or_else(|| {
             format!(
                 "channel {}: {:.6} MHz is outside the UV-K5 bands",
                 ch.number,
@@ -501,7 +636,7 @@ impl Driver for Uvk5 {
             }
             Duplex::Minus | Duplex::Plus => {
                 let tx = ch.duplex.tx_freq(ch.freq_hz, ch.offset_hz).unwrap_or(0);
-                if find_band(tx).is_none() {
+                if band_of(tx).is_none() {
                     return err(format!(
                         "channel {}: transmit frequency {:.6} MHz is outside the UV-K5 bands",
                         ch.number,
@@ -510,6 +645,12 @@ impl Driver for Uvk5 {
                 }
             }
             _ => {}
+        }
+        if ch.mode == Mode::Usb && !egzumer {
+            return err(format!(
+                "channel {}: USB mode exists only on egzumer firmware",
+                ch.number
+            ));
         }
         if ch.name.chars().count() > 10 {
             return err(format!(
@@ -525,7 +666,8 @@ impl Driver for Uvk5 {
                 ));
             }
         }
-        if ch.pttid > 3 {
+        let pttid_max = if egzumer { 4 } else { 3 };
+        if ch.pttid > pttid_max {
             return err(format!("channel {}: PTT-ID timing out of range", ch.number));
         }
         if ch.scrambler > 10 {
@@ -534,15 +676,17 @@ impl Driver for Uvk5 {
         if ch.scanlists > 3 {
             return err(format!("channel {}: scan lists out of range", ch.number));
         }
-        let step_index = STEPS_X100
+        let steps = if egzumer { STEPS_EGZUMER_X100 } else { STEPS_X100 };
+        let step_index = steps
             .iter()
             .position(|s| *s == ch.tuning_step_x100)
             .ok_or_else(|| {
                 format!(
-                    "channel {}: tuning step {}.{:02} kHz is not one the UV-K5 stores (2.5/5/6.25/10/12.5/25)",
+                    "channel {}: tuning step {}.{:02} kHz is not one the {} stores",
                     ch.number,
                     ch.tuning_step_x100 / 100,
-                    ch.tuning_step_x100 % 100
+                    ch.tuning_step_x100 % 100,
+                    if egzumer { "egzumer firmware" } else { "UV-K5" }
                 )
             })? as u8;
         let (tx_tone, rx_tone) = channel_tones(ch)?;
@@ -575,20 +719,36 @@ impl Driver for Uvk5 {
         mem[8] = rxcode;
         mem[9] = txcode;
         mem[10] = (mem[10] & 0xCC) | (txflag << 4) | rxflag;
-        let enable_am = matches!(ch.mode, Mode::Am | Mode::Nam);
-        mem[11] = (mem[11] & 0xCC) | if enable_am { 0x10 } else { 0 } | shift;
+        // Byte 0x0B: egzumer modulation:4,shift:4 fills the byte;
+        // stock keeps its unmodeled bits around enable_am/shift.
+        mem[11] = if egzumer {
+            let modulation = match ch.mode {
+                Mode::Fm | Mode::Nfm => 0,
+                Mode::Am | Mode::Nam => 1,
+                Mode::Usb => 2,
+            };
+            (modulation << 4) | shift
+        } else {
+            let enable_am = matches!(ch.mode, Mode::Am | Mode::Nam);
+            (mem[11] & 0xCC) | if enable_am { 0x10 } else { 0 } | shift
+        };
         let txpower = match ch.power {
             Power::High => 0b10,
             Power::Medium => 0b01,
             Power::Low => 0b00,
         };
-        let bandwidth = matches!(ch.mode, Mode::Nfm | Mode::Nam);
+        // USB is always narrow in CHIRP's egzumer driver.
+        let bandwidth = matches!(ch.mode, Mode::Nfm | Mode::Nam | Mode::Usb);
         mem[12] = (mem[12] & 0xE0)
             | if ch.bcl { 0x10 } else { 0 }
             | (txpower << 2)
             | if bandwidth { 0x02 } else { 0 }
             | if ch.frev { 0x01 } else { 0 };
-        mem[13] = (mem[13] & 0xF8) | (ch.pttid << 1) | if ch.dtmf_decode { 0x01 } else { 0 };
+        // Byte 0x0D: egzumer PTT-ID is 3 bits, stock 2; preserve
+        // the unmodeled bits above it either way.
+        let pttid_mask = if egzumer { 0xF0 } else { 0xF8 };
+        mem[13] =
+            (mem[13] & pttid_mask) | (ch.pttid << 1) | if ch.dtmf_decode { 0x01 } else { 0 };
         mem[14] = step_index;
         mem[15] = (mem[15] & 0xF0) | (ch.scrambler & 0x0F);
         image[mem_off..mem_off + 16].copy_from_slice(&mem);
@@ -654,10 +814,16 @@ impl Driver for Uvk5 {
                 }
             }
         }
+        let egzumer = Self::variant_of(image) == Variant::Egzumer;
         for number in 1..=CHANNELS {
             match self.get_channel(image, number) {
                 Ok(ch) => {
-                    if !ch.empty && find_band(ch.freq_hz).is_none() {
+                    let band = if egzumer {
+                        find_band_egzumer(ch.freq_hz, egzumer_wide_rx(image))
+                    } else {
+                        find_band(ch.freq_hz)
+                    };
+                    if !ch.empty && band.is_none() {
                         problems.push(format!(
                             "channel {}: {:.6} MHz is outside the UV-K5 bands",
                             number,

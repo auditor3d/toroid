@@ -78,7 +78,7 @@ fn main() -> ExitCode {
 }
 
 const HELP: &str = "\
-toroid 0.2.0-dev — radio programming bench
+toroid 0.2.0 — radio programming bench
   (Baofeng UV-5R; Xindalong / Quansheng UV-K5 family, new)
 
 Usage:
@@ -110,8 +110,8 @@ Radio prep (CHIRP's prompts, they matter): radio off, cable firmly
 in the mic/spkr jack, radio on with volume up, tuned to a quiet
 channel. UV-K5 family: turn the radio on BEFORE connecting the
 cable; it talks at 38400 baud and reports its firmware on hello.
-Stock/OSFW/UV-K1 firmware can upload; unsupported custom firmware
-(egzumer, losehu, ...) is download-only, exactly as in CHIRP.
+Stock/OSFW/UV-K1/egzumer firmware can upload; unsupported custom
+firmware (losehu, F4HWN, ...) is download-only, exactly as in CHIRP.
 ";
 
 fn run(raw_args: &[String]) -> Result<()> {
@@ -713,6 +713,17 @@ fn load_json(drv: &dyn Driver, file: &str, image: &[u8]) -> Result<Json> {
     } else {
         String::new()
     };
+    // USB demodulation exists only on egzumer firmware; don't
+    // offer it for stock/OSFW/UV-K1/restricted images.
+    let modes: Vec<Json> = drv
+        .modes()
+        .iter()
+        .filter(|m| {
+            **m != "USB"
+                || (drv.id() == "uvk5" && classify_firmware(&firmware) == Variant::Egzumer)
+        })
+        .map(|m| Json::Str(m.to_string()))
+        .collect();
     Ok(ok_obj(vec![
         ("path".into(), Json::Str(file.to_string())),
         ("size".into(), Json::Num(image.len() as f64)),
@@ -722,10 +733,7 @@ fn load_json(drv: &dyn Driver, file: &str, image: &[u8]) -> Result<Json> {
         ("first_channel".into(), Json::Num(drv.first_channel() as f64)),
         ("baud".into(), Json::Num(drv.baud_rate() as f64)),
         ("max_name_len".into(), Json::Num(drv.max_name_len() as f64)),
-        (
-            "modes".into(),
-            Json::Arr(drv.modes().iter().map(|m| Json::Str(m.to_string())).collect()),
-        ),
+        ("modes".into(), Json::Arr(modes)),
         (
             "powers".into(),
             Json::Arr(

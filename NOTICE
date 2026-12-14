@@ -27,8 +27,14 @@ Specifically:
     original driver Copyright 2023 Jacek Lipkowski
     <sq5bpf@lipkowski.org>, UV-K1 support Copyright 2025 Thibaut
     Berg, based on template.py Copyright 2012 Dan Smith) — ported
-    in v0.2-dev. The Xindalong UV-K5 is a Quansheng UV-K5 clone;
+    in v0.2. The Xindalong UV-K5 is a Quansheng UV-K5 clone;
     CHIRP has no separate Xindalong driver.
+  - uvk5_egzumer.py (egzumer-firmware extension to the UV-K5
+    driver, in official CHIRP; adapted for egzumer custom
+    software by EGZUMER and JOC2, GPL-2.0-or-later per its file
+    header) — egzumer variant approval ("EGZUMER " hello),
+    modulation/PTT-ID/step/band encoding differences ported in
+    v0.2.
   - chirp/chirp_common.py (channel model, tone/DTCS tables, CSV
     column format, .img metadata trailer format)
   - chirp/drivers/generic_csv.py (CSV import/export behavior)
