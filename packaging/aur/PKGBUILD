@@ -16,7 +16,7 @@ optdepends=(
 makedepends=('cargo')
 install=toroid.install
 source=("$pkgname-$pkgver.tar.gz::https://github.com/auditor3d/toroid/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('db5263cf59fb098d2ed6e5402463455eb6e7320cc60d0cf09f8d6797474b0003')
+sha256sums=('1a38e618ff2b24f377095dc667ad794a7476e296f9feb00500ccd78086b5efc8')
 
 build() {
   cd "$pkgname-$pkgver"
